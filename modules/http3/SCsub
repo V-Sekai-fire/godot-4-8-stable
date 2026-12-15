@@ -131,6 +131,18 @@ if picoquic_present and picotls_present and env["platform"] != "web":
         CPPDEFINES=["GODOT_QUIC_NATIVE_BACKEND", "PTLS_WITHOUT_OPENSSL", "PTLS_WITHOUT_FUSION", "PICOQUIC_WITH_MBEDTLS"]
     )
 
+elif env["platform"] == "web":
+    # Web target: browser supplies WebTransport + HTTP/3 via fetch()/WebTransport globals.
+    # No picoquic/picotls compiled — the JS library provides the transport.
+    # wt_frame_codec.cpp is still built on every platform and #includes frame.c,
+    # so the webtransportd path must be on CPPPATH here too (the native branch
+    # above adds it alongside the picoquic/picotls paths it doesn't need on web).
+    env_quic.Append(CPPPATH=["#thirdparty/webtransportd"])
+    # On `env`, not the clone: platform/web links the JS_LIBS of `env` only. The closure compiler
+    # ships the WebTransport externs.
+    env.AddJSLibraries(["quic_web_glue.js"])
+    env_quic.Append(CPPDEFINES=["GODOT_QUIC_WEB_BACKEND"])
+
 # Godot module sources
 module_obj = []
 env_quic.add_source_files(module_obj, "*.cpp")
