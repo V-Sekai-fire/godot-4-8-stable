@@ -156,7 +156,12 @@
       # The SDK platform, build tools and NDK that platform/android pins.
       androidComposition = pkgs.androidenv.composeAndroidPackages {
         platformVersions = [ "36" ];
-        buildToolsVersions = [ "36.1.0" ];
+        # 36.1.0 is versions.buildTools; modules that set no buildToolsVersion (dataLib) get the Android Gradle
+        # plugin's default, 35.0.0. The SDK is read only in the store, so Gradle cannot fetch it itself.
+        buildToolsVersions = [
+          "36.1.0"
+          "35.0.0"
+        ];
         includeNDK = true;
         ndkVersions = [ "29.0.14206865" ];
         cmdLineToolsVersion = "latest";
