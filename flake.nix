@@ -7,7 +7,9 @@
 
   nixConfig = {
     extra-substituters = [ "https://nix-community.cachix.org" ];
-    extra-trusted-public-keys = [ "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=" ];
+    extra-trusted-public-keys = [
+      "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
+    ];
   };
 
   outputs =
@@ -34,7 +36,10 @@
 
       # SCons gives the compiler a clean environment, and the Nix compiler wrappers read NIX_*, so every
       # lane runs scons through this: `nix-scons platform=... target=...`.
+      # NIX_HARDENING_ENABLE stays behind: the wrapper's _FORTIFY_SOURCE, stack clash protection and the like
+      # break -O0 dev builds and add GCC warnings that -Werror stops on, and Godot picks its own flags.
       nixScons = pkgs.writeShellScriptBin "nix-scons" ''
+        unset NIX_HARDENING_ENABLE
         exec scons import_env_vars="$(env | grep -o '^NIX_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
       '';
 
@@ -331,6 +336,7 @@
       godotScons = pkgs.writeShellScriptBin "godot-scons" ''
         cache="''${GODOT_SCONS_CACHE:-''${XDG_CACHE_HOME:-$HOME/.cache}/entities-godot/scons}"
         mkdir -p "$cache"
+        unset NIX_HARDENING_ENABLE
         exec scons platform=linuxbsd cache_path="$cache" \
           import_env_vars="$(env | grep -o '^NIX_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
       '';
