@@ -1,10 +1,7 @@
-# Builds this branch's tree from flake.nix, one matrix job each: the web export templates, the Windows
-# template and the Windows editor. A push to main also attaches every build to one release tagged with
-# the Go pseudo-version of the pushed commit.
+# Builds this branch's tree from flake.nix as a Linux editor with the doctest suite compiled in, and runs
+# the suite. The editor and the test summary are uploaded as artifacts.
 name: flake engine
 
-# main is the flake engine's branch (it was dev/flake-engine). merge_group: main merges through a merge queue,
-# which waits for these checks on the queued merge.
 on:
   push:
     branches: [main]
@@ -16,41 +13,13 @@ on:
 permissions:
   contents: read
 
-# One run per branch, whatever pull request it is in (a branch moved to a new PR does not leave its old
-# run going): a newer push cancels the older run, since a newer commit supersedes the older build and its
-# release.
+# One run per branch, whatever pull request it is in: a newer push cancels the older run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  checks:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      id-token: write # the Determinate Nix action authenticates to FlakeHub with OIDC
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
-      - name: The web template check refuses a WebGL 2 template and one without godot-sandbox
-        run: nix build -L '.#checks.x86_64-linux.web-template-markers'
-      - name: The WebGL template check refuses a WebGPU-only template and one without HTTP3Client
-        run: nix build -L '.#checks.x86_64-linux.webgl-template-markers'
-      - name: A threaded ThinLTO link works with the detect.py flag and fails without it
-        run: nix build -L '.#checks.x86_64-linux.thinlto-threads'
-
-  build:
-    name: build (${{ matrix.output }})
-    needs: checks
-    strategy:
-      fail-fast: false
-      matrix:
-        output:
-          - web-template-threads-double-webgpu
-          - web-template-threads-double-webgl
-          - windows-template-double
-          - windows-editor-double
+  unit-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     permissions:
@@ -58,52 +27,18 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - name: Room for the toolchain and the build
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost && df -h /
       - uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
-      - name: Build
-        run: |
-          nix build -L '.#${{ matrix.output }}'
-          mkdir -p out
-          for file in result/*; do
-            name=$(basename "$file")
-            case "$name" in
-              build-info.txt) cp -L "$file" "out/${{ matrix.output }}.build-info.txt" ;;
-              *) cp -L "$file" "out/$name" ;;
-            esac
-          done
-          cat out/*.build-info.txt
-          (cd out && sha256sum * > "${{ matrix.output }}.sha256" && cat "${{ matrix.output }}.sha256")
+      - name: Build the editor
+        run: nix build -L '.#linux-editor' -o editor && cat editor/build-info.txt
+      - name: Run the unit tests
+        run: nix build -L '.#checks.x86_64-linux.unit-tests' -o unit-tests && cat unit-tests
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.output }}
-          path: out/
+          name: linux-editor
+          path: |
+            editor/bin/godot
+            editor/build-info.txt
+            unit-tests
           if-no-files-found: error
-      - name: Release tag
-        id: tag
-        run: |
-          echo "tag=v0.0.0-$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S "$GITHUB_SHA")-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
-      # The job token is refused on POST /releases (runner.yml's Publish step), so an App token publishes.
-      - name: Mint a GitHub App token to publish with
-        if: github.event_name == 'push'
-        id: app
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ secrets.PERSONA_APP_ID }}
-          private-key: ${{ secrets.PERSONA_APP_PRIVATE_KEY }}
-          owner: V-Sekai-fire
-          repositories: ${{ github.event.repository.name }}
-      # Every matrix job attaches to the same release; whichever comes first creates it.
-      - name: Attach to the release
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-              --title "$TAG" --notes "Engine built from $GITHUB_SHA." \
-            || gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber out/*
