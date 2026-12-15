@@ -273,17 +273,57 @@
         ln -s ${pkgs.swift}/lib/swift/shims "$out/shims"
         ln -s ${pkgs.swift}/lib/swift/shims "$out/SwiftShims"
       '';
+      # The SDK ships its frameworks as Swift interfaces, which the compiler rebuilds. With Godot's
+      # -cxx-interoperability-mode those rebuilds inherit C++ interop, and visionOS's RealityFoundation then
+      # fails ("C++ APIs from imported module 'simd' do not support library evolution"). Xcode avoids this with
+      # prebuilt modules built without C++ interop, so swiftc-apple makes them: once per SDK and target it
+      # typechecks the sources' imports without C++ interop and lays the modules out as a prebuilt cache
+      # (SWIFTC_APPLE_CACHE, default ~/.cache/swiftc-apple).
       swiftcApple = pkgs.writeShellScriptBin "swiftc-apple" ''
+        set -euo pipefail
+        swiftc=${pkgs.swift}/bin/swiftc
+        resources=${swiftDarwinResources}
         args=()
+        sources=()
+        target=
+        sdk=
         while [ $# -gt 0 ]; do
-          if [ "$1" = -resource-dir ]; then
-            shift 2
-            continue
-          fi
+          case "$1" in
+            -resource-dir) shift 2; continue ;;
+            -target) target=$2 ;;
+            -sdk) sdk=$2 ;;
+            *.swift) sources+=("$1") ;;
+          esac
           args+=("$1")
           shift
         done
-        exec ${pkgs.swift}/bin/swiftc "''${args[@]}" -resource-dir ${swiftDarwinResources}
+        prebuilt=()
+        if [ -n "$target" ] && [ -n "$sdk" ] && [ ''${#sources[@]} -gt 0 ]; then
+          # arm64-apple-xros26.0 -> arm64-apple-xros, arm64-apple-ios15.0-simulator -> arm64-apple-ios-simulator
+          triple=$(printf '%s' "$target" | sed -E 's/^([^-]+-apple-[a-z]+)[0-9.]*(.*)$/\1\2/')
+          key=$(printf '%s %s %s' "$(readlink -f "$sdk")" "$target" "$swiftc" | sha256sum | cut -c1-16)
+          cache="''${SWIFTC_APPLE_CACHE:-''${XDG_CACHE_HOME:-$HOME/.cache}/swiftc-apple}/$key"
+          if [ ! -e "$cache/done" ]; then
+            work=$(mktemp -d)
+            sed -nE 's/^[[:space:]]*(@_exported[[:space:]]+)?import[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*$/import \2/p' \
+              "''${sources[@]}" | sort -u > "$work/imports.swift"
+            "$swiftc" -typecheck "$work/imports.swift" -target "$target" -sdk "$sdk" -resource-dir "$resources" \
+              -module-cache-path "$work/cache" -swift-version 6 >&2
+            rm -rf "$cache.tmp"
+            mkdir -p "$cache.tmp"
+            for module in "$work"/cache/*-*.swiftmodule; do
+              name=$(basename "$module" .swiftmodule)
+              name=''${name%-*}
+              mkdir -p "$cache.tmp/$name.swiftmodule"
+              cp "$module" "$cache.tmp/$name.swiftmodule/$triple.swiftmodule"
+            done
+            touch "$cache.tmp/done"
+            rm -rf "$cache" "$work"
+            mv "$cache.tmp" "$cache"
+          fi
+          prebuilt=(-Xfrontend -prebuilt-module-cache-path -Xfrontend "$cache")
+        fi
+        exec "$swiftc" "''${args[@]}" "''${prebuilt[@]}" -resource-dir "$resources"
       '';
       llvmApple = pkgs.llvmPackages_21;
       appleShell = pkgs.mkShellNoCC {
