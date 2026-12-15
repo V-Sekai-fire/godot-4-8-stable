@@ -5,9 +5,12 @@ on:
 
 # Global Settings
 env:
+  # osxcross names its compiler x86_64-apple-darwinNN-cc, so SConstruct's using_clang() is false and the
+  # clang-only -Wno-ordered-compare-function-pointers that dev_mode's -Werror relies on is not added.
   SCONS_FLAGS: >-
     dev_mode=yes
     module_text_server_fb_enabled=yes
+    ccflags=-Wno-ordered-compare-function-pointers
 
 jobs:
   build-macos:
