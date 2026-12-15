@@ -34,6 +34,7 @@
 #include "../web_transport_peer.h"
 
 #include "core/crypto/crypto.h"
+#include "core/crypto/crypto_core.h"
 #include "tests/test_macros.h"
 
 #include "modules/http3/tests/test_poll_until.h"
@@ -145,16 +146,15 @@ TEST_CASE("[WebTransportPeer] put_packet before connect returns ERR_UNCONFIGURED
 	CHECK(peer->put_packet(&byte, 1) == ERR_UNCONFIGURED);
 }
 
-TEST_CASE("[WebTransportPeer] the direct stream calls are unavailable without the web backend") {
+TEST_CASE("[WebTransportPeer] the direct stream calls fail before connect_to_url") {
 	Ref<WebTransportPeer> peer;
 	peer.instantiate();
-	CHECK(peer->connect_to_url("https://127.0.0.1:4433/wt", PackedStringArray()) == ERR_UNAVAILABLE);
 	CHECK(peer->send_datagram(PackedByteArray()) == ERR_UNCONFIGURED);
 	CHECK(peer->get_available_datagram_count() == 0);
 	CHECK(peer->get_datagram().is_empty());
 	CHECK(peer->open_bidirectional_stream() == -1);
-	CHECK(peer->stream_write(1, PackedByteArray()) == ERR_UNAVAILABLE);
-	CHECK(peer->stream_finish(1) == ERR_UNAVAILABLE);
+	CHECK(peer->stream_write(1, PackedByteArray()) != OK);
+	CHECK(peer->stream_finish(1) != OK);
 	CHECK(peer->stream_get_available_bytes(1) == 0);
 	CHECK(peer->stream_read(1).is_empty());
 	CHECK(peer->stream_is_finished(1));
@@ -451,6 +451,120 @@ TEST_CASE("[WebTransportPeer] create_server takes an ECDSA key") {
 	server.instantiate();
 	CHECK(server->create_server(4451, "/ecdsa", cert, key) == OK);
 	server->close();
+}
+
+// connect_to_url on native platforms follows the browser: pinned hashes replace
+// certificate authorities, and without pins the server needs a trusted chain.
+
+static bool _has_native_url_client() {
+	return WebTransportPeer::client_stream_backend.connect_to_url != nullptr &&
+			WebTransportPeer::start_echo_server_func != nullptr &&
+			WebTransportPeer::echo_server_certificate_func != nullptr;
+}
+
+// The base64url SHA-256 of the echo server certificate, the form serverCertificateHashes takes.
+static String _echo_certificate_pin() {
+	Ref<X509Certificate> certificate = Ref<X509Certificate>(X509Certificate::create());
+	if (certificate.is_null() || certificate->load_from_string(WebTransportPeer::echo_server_certificate_func()) != OK) {
+		return String();
+	}
+	const PackedByteArray der = certificate->get_der();
+	uint8_t digest[32];
+	if (der.is_empty() || CryptoCore::sha256(der.ptr(), der.size(), digest) != OK) {
+		return String();
+	}
+	return CryptoCore::b64_encode_str(digest, 32).replace("+", "-").replace("/", "_").replace("=", "");
+}
+
+static bool _session_settled(int p_state) {
+	return p_state == WebTransportPeer::SESSION_OPEN || p_state == WebTransportPeer::SESSION_CLOSED;
+}
+
+TEST_CASE("[WebTransportPeer] connect_to_url opens a session pinned by the server certificate hash") {
+	if (!_has_native_url_client()) {
+		MESSAGE("No native WebTransport URL client on this platform - skipping");
+		return;
+	}
+	const String pin = _echo_certificate_pin();
+	REQUIRE(!pin.is_empty());
+	REQUIRE(WebTransportPeer::start_echo_server_func(4436) == OK);
+
+	Ref<WebTransportPeer> peer;
+	peer.instantiate();
+	PackedStringArray pins;
+	pins.push_back(pin);
+	REQUIRE(peer->connect_to_url("https://127.0.0.1:4436/echo", pins) == OK);
+	poll_until([&]() { return (int)peer->get_session_state(); }, _session_settled, [&]() { peer->poll(); });
+	CHECK(peer->get_session_state() == WebTransportPeer::SESSION_OPEN);
+
+	if (peer->get_session_state() == WebTransportPeer::SESSION_OPEN) {
+		const PackedByteArray datagram = { 0x01, 0x02, 0x03 };
+		CHECK(peer->send_datagram(datagram) == OK);
+		CHECK(poll_until([&]() { return peer->get_available_datagram_count(); }, [](int n) { return n > 0; }, [&]() { peer->poll(); }));
+		CHECK(peer->get_datagram() == datagram);
+
+		const int stream = peer->open_bidirectional_stream();
+		CHECK(stream > 0);
+		const PackedByteArray request = { 'p', 'i', 'n', 'g' };
+		CHECK(peer->stream_write(stream, request) == OK);
+		CHECK(peer->stream_finish(stream) == OK);
+		PackedByteArray reply;
+		CHECK(poll_until([&]() { return peer->stream_is_finished(stream); }, [](bool done) { return done; },
+				[&]() { reply.append_array(peer->stream_read(stream)); }));
+		reply.append_array(peer->stream_read(stream));
+		CHECK(reply == request);
+		peer->stream_close(stream);
+	}
+	peer->close();
+	WebTransportPeer::stop_echo_server_func();
+}
+
+TEST_CASE("[WebTransportPeer] connect_to_url refuses a server whose certificate is not pinned") {
+	if (!_has_native_url_client()) {
+		MESSAGE("No native WebTransport URL client on this platform - skipping");
+		return;
+	}
+	REQUIRE(WebTransportPeer::start_echo_server_func(4437) == OK);
+	Ref<WebTransportPeer> peer;
+	peer.instantiate();
+	PackedStringArray pins;
+	pins.push_back("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); // 32 zero bytes
+	REQUIRE(peer->connect_to_url("https://127.0.0.1:4437/echo", pins) == OK);
+	poll_until([&]() { return (int)peer->get_session_state(); }, _session_settled, [&]() { peer->poll(); });
+	CHECK(peer->get_session_state() != WebTransportPeer::SESSION_OPEN);
+	peer->close();
+	WebTransportPeer::stop_echo_server_func();
+}
+
+TEST_CASE("[WebTransportPeer] connect_to_url without pins refuses a self-signed server") {
+	if (!_has_native_url_client()) {
+		MESSAGE("No native WebTransport URL client on this platform - skipping");
+		return;
+	}
+	REQUIRE(WebTransportPeer::start_echo_server_func(4438) == OK);
+	Ref<WebTransportPeer> peer;
+	peer.instantiate();
+	if (peer->connect_to_url("https://127.0.0.1:4438/echo", PackedStringArray()) == OK) {
+		poll_until([&]() { return (int)peer->get_session_state(); }, _session_settled, [&]() { peer->poll(); });
+	}
+	CHECK(peer->get_session_state() != WebTransportPeer::SESSION_OPEN);
+	peer->close();
+	WebTransportPeer::stop_echo_server_func();
+}
+
+TEST_CASE("[WebTransportPeer] connect_to_url rejects a URL that is not https or a malformed pin") {
+	if (!_has_native_url_client()) {
+		MESSAGE("No native WebTransport URL client on this platform - skipping");
+		return;
+	}
+	Ref<WebTransportPeer> peer;
+	peer.instantiate();
+	ERR_PRINT_OFF;
+	CHECK(peer->connect_to_url("http://127.0.0.1:4439/echo", PackedStringArray()) != OK);
+	PackedStringArray pins;
+	pins.push_back("not-a-hash");
+	CHECK(peer->connect_to_url("https://127.0.0.1:4439/echo", pins) != OK);
+	ERR_PRINT_ON;
 }
 
 } // namespace TestWebTransportPeer

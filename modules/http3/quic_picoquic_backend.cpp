@@ -88,6 +88,22 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/crypto/crypto_core.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/list.h"
+
+// picoquic's mbedtls verifier keeps these helpers out of its header; a pinned
+// verifier reuses them so the server's CertificateVerify is checked the same way.
+extern "C" {
+int ptls_mbedtls_get_public_key_info(const unsigned char *pk_raw, size_t pk_raw_len,
+		psa_key_attributes_t *attributes, size_t *key_index, size_t *key_length);
+int mbedtls_verify_sign(void *verify_ctx, uint16_t algo, ptls_iovec_t data, ptls_iovec_t signature);
+extern uint16_t mbedtls_verify_sign_algos[];
+ptls_mbedtls_verify_certificate_t *ptls_mbedssl_init_verify_certificate_complete(
+		mbedtls_x509_crt *trust_ca, mbedtls_x509_crl *trust_crl,
+		int (*f_vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *), void *p_vrfy);
+}
+
 // Authority and interest are split (FabricMultiplayerPeer channels): one
 // single-threaded server is authoritative for the players, but interest fans out
 // across up to ~1400 entities, so the QUIC connection table sizes for the
@@ -582,6 +598,33 @@ int _backend_cnx_state(void *p_ctx) {
 
 namespace {
 
+// The web glue keeps the newest 256 datagrams; so does the native client.
+static constexpr int DIRECT_MAX_QUEUED_DATAGRAMS = 256;
+
+// A bidirectional stream opened by the caller. The handle is returned at once;
+// the QUIC stream is created later on the network thread.
+struct DirectStream {
+	int64_t quic_stream_id = -1;
+	LocalVector<uint8_t> received;
+	bool remote_finished = false;
+	bool failed = false;
+	bool finish_sent = false;
+	bool closed = false;
+};
+
+enum DirectWorkKind {
+	DIRECT_OPEN,
+	DIRECT_WRITE,
+	DIRECT_CLOSE,
+};
+
+struct DirectWork {
+	DirectWorkKind kind = DIRECT_OPEN;
+	int handle = 0;
+	LocalVector<uint8_t> bytes;
+	bool fin = false;
+};
+
 struct WTSessionCtx {
 	picoquic_quic_t *quic = nullptr;
 	picoquic_cnx_t *cnx = nullptr;
@@ -603,7 +646,71 @@ struct WTSessionCtx {
 	// wtd frames; reliable_rx accumulates inbound bytes for incremental decode.
 	int64_t reliable_stream_id = -1;
 	LocalVector<uint8_t> reliable_rx;
+	// The CONNECT stream; only events on it open or close the session.
+	uint64_t control_stream_id = UINT64_MAX;
+
+	// Opened through connect_to_url: datagrams and streams go to the caller's
+	// queues instead of MultiplayerPeer packets. Guarded by direct_mutex, since
+	// the network thread fills them and the main thread drains them.
+	bool direct = false;
+	Mutex direct_mutex;
+	List<PackedByteArray> datagrams_in;
+	HashMap<int, DirectStream> streams;
+	int next_stream_handle = 1;
+	LocalVector<DirectWork> direct_work;
 };
+
+// Apply the caller's stream requests on the network thread, the only thread that
+// may touch picoquic. Requests for one handle run in the order they were made.
+void _drain_direct_work(WTSessionCtx *p_wctx) {
+	LocalVector<DirectWork> items;
+	{
+		MutexLock lock(p_wctx->direct_mutex);
+		items = std::move(p_wctx->direct_work);
+		p_wctx->direct_work.clear();
+	}
+	picoquic_cnx_t *cnx = p_wctx->cnx;
+	for (DirectWork &item : items) {
+		int64_t quic_stream_id = -1;
+		{
+			MutexLock lock(p_wctx->direct_mutex);
+			DirectStream *stream = p_wctx->streams.getptr(item.handle);
+			if (!stream) {
+				continue;
+			}
+			quic_stream_id = stream->quic_stream_id;
+		}
+		switch (item.kind) {
+			case DIRECT_OPEN: {
+				h3zero_callback_ctx_t *h3 = cnx ? (h3zero_callback_ctx_t *)picoquic_get_callback_context(cnx) : nullptr;
+				h3zero_stream_ctx_t *created = h3 ? picowt_create_local_stream(cnx, 1, h3, p_wctx->control_stream_id) : nullptr;
+				if (created) {
+					created->path_callback = _wt_app_callback;
+					created->path_callback_ctx = p_wctx;
+				}
+				MutexLock lock(p_wctx->direct_mutex);
+				DirectStream *stream = p_wctx->streams.getptr(item.handle);
+				if (stream && created) {
+					stream->quic_stream_id = (int64_t)created->stream_id;
+				} else if (stream) {
+					stream->failed = true;
+				}
+			} break;
+			case DIRECT_WRITE: {
+				if (cnx && quic_stream_id >= 0) {
+					picoquic_add_to_stream(cnx, (uint64_t)quic_stream_id, item.bytes.ptr(), item.bytes.size(), item.fin ? 1 : 0);
+				}
+			} break;
+			case DIRECT_CLOSE: {
+				if (cnx && quic_stream_id >= 0) {
+					picoquic_reset_stream(cnx, (uint64_t)quic_stream_id, 0);
+				}
+				MutexLock lock(p_wctx->direct_mutex);
+				p_wctx->streams.erase(item.handle);
+			} break;
+		}
+	}
+}
 
 // Drain the WT work queue from the network thread.
 int _wt_loop_callback(picoquic_quic_t *p_quic, picoquic_packet_loop_cb_enum p_mode,
@@ -620,6 +727,9 @@ int _wt_loop_callback(picoquic_quic_t *p_quic, picoquic_packet_loop_cb_enum p_mo
 	// thread stays alive in poll(). This is the client-side half of the wedge.
 	_drain_work_queue(wctx->work, wctx->cnx, wctx->control_stream,
 			&_wt_app_callback, wctx, &wctx->reliable_stream_id);
+	if (wctx->direct) {
+		_drain_direct_work(wctx);
+	}
 	return 0;
 }
 
@@ -655,10 +765,40 @@ int _wt_client_callback(picoquic_cnx_t *p_cnx,
 	return 0;
 }
 
+// Network thread: keep the newest datagrams, as the browser glue does.
+void _queue_direct_datagram(WTSessionCtx *p_wctx, const uint8_t *p_bytes, size_t p_length) {
+	PackedByteArray datagram;
+	datagram.resize(p_length);
+	memcpy(datagram.ptrw(), p_bytes, p_length);
+	MutexLock lock(p_wctx->direct_mutex);
+	if (p_wctx->datagrams_in.size() >= DIRECT_MAX_QUEUED_DATAGRAMS) {
+		p_wctx->datagrams_in.pop_front();
+	}
+	p_wctx->datagrams_in.push_back(datagram);
+}
+
+// Network thread: append bytes for the caller's stream with this QUIC id.
+void _receive_direct_stream(WTSessionCtx *p_wctx, uint64_t p_quic_stream_id, const uint8_t *p_bytes, size_t p_length, bool p_fin, bool p_failed) {
+	MutexLock lock(p_wctx->direct_mutex);
+	for (KeyValue<int, DirectStream> &entry : p_wctx->streams) {
+		DirectStream &stream = entry.value;
+		if (stream.quic_stream_id != (int64_t)p_quic_stream_id) {
+			continue;
+		}
+		if (p_bytes && p_length > 0 && !stream.closed) {
+			uint32_t old_size = stream.received.size();
+			stream.received.resize(old_size + p_length);
+			memcpy(stream.received.ptr() + old_size, p_bytes, p_length);
+		}
+		stream.remote_finished = stream.remote_finished || p_fin;
+		stream.failed = stream.failed || p_failed;
+		return;
+	}
+}
+
 int _wt_app_callback(picoquic_cnx_t *p_cnx, uint8_t *p_bytes, size_t p_length,
 		picohttp_call_back_event_t p_event, struct st_h3zero_stream_ctx_t *p_stream_ctx,
 		void *p_path_app_ctx) {
-	(void)p_stream_ctx;
 	// p_path_app_ctx is the WTSessionCtx* we passed as wt_ctx to picowt_connect.
 	WTSessionCtx *wctx = static_cast<WTSessionCtx *>(p_path_app_ctx);
 	WebTransportPeer *peer = wctx ? wctx->peer : nullptr;
@@ -685,12 +825,21 @@ int _wt_app_callback(picoquic_cnx_t *p_cnx, uint8_t *p_bytes, size_t p_length,
 				break;
 			case picohttp_callback_post_datagram:
 				// {SESSION_OPEN, post_datagram} → SESSION_OPEN (data event, no transition)
-				if (cur == SS::SESSION_OPEN && peer && p_bytes && p_length > 0) {
-					peer->_push_wt_incoming_datagram(p_bytes, p_length);
+				if (cur == SS::SESSION_OPEN && p_bytes && p_length > 0) {
+					if (wctx->direct) {
+						_queue_direct_datagram(wctx, p_bytes, p_length);
+					} else if (peer) {
+						peer->_push_wt_incoming_datagram(p_bytes, p_length);
+					}
 				}
 				break;
 			case picohttp_callback_post_data:
 			case picohttp_callback_post_fin:
+				if (wctx->direct && p_stream_ctx && p_stream_ctx->stream_id != wctx->control_stream_id) {
+					_receive_direct_stream(wctx, p_stream_ctx->stream_id, p_bytes, p_length,
+							p_event == picohttp_callback_post_fin, false);
+					break;
+				}
 				// The server's persistent stream carries length-prefixed wtd frames:
 				// accumulate and decode each complete frame into a RELIABLE packet.
 				if (cur == SS::SESSION_OPEN && peer && p_bytes && p_length > 0) {
@@ -702,6 +851,13 @@ int _wt_app_callback(picoquic_cnx_t *p_cnx, uint8_t *p_bytes, size_t p_length,
 			case picohttp_callback_reset:
 			case picohttp_callback_deregister:
 			case picohttp_callback_free:
+				// A data stream ending is not the session ending.
+				if (p_stream_ctx && wctx->control_stream_id != UINT64_MAX && p_stream_ctx->stream_id != wctx->control_stream_id) {
+					if (wctx->direct && p_event == picohttp_callback_reset) {
+						_receive_direct_stream(wctx, p_stream_ctx->stream_id, nullptr, 0, true, true);
+					}
+					break;
+				}
 				// {ANY, close-like} → SESSION_CLOSED
 				next = SS::SESSION_CLOSED;
 				break;
@@ -715,9 +871,14 @@ int _wt_app_callback(picoquic_cnx_t *p_cnx, uint8_t *p_bytes, size_t p_length,
 	return 0;
 }
 
-void *_create_wt_session_backend(WebTransportPeer *p_peer, const char *p_host, int p_port, const char *p_path) {
-	(void)p_peer;
+// p_verifier checks the server certificate; picoquic owns it once the QUIC
+// context exists. Without one, any certificate is accepted.
+void *_open_wt_session(WebTransportPeer *p_peer, const char *p_host, int p_port, const char *p_path,
+		ptls_verify_certificate_t *p_verifier, picoquic_free_verify_certificate_ctx p_free_verifier, bool p_direct) {
 	if (!p_host) {
+		if (p_verifier && p_free_verifier) {
+			p_free_verifier(p_verifier);
+		}
 		return nullptr;
 	}
 
@@ -738,11 +899,16 @@ void *_create_wt_session_backend(WebTransportPeer *p_peer, const char *p_host, i
 			nullptr, nullptr, nullptr, 0);
 	if (!quic) {
 		ERR_PRINT("picoquic_create (WT) returned null");
+		if (p_verifier && p_free_verifier) {
+			p_free_verifier(p_verifier);
+		}
 		return nullptr;
 	}
-	// For loopback testing with self-signed certs: skip cert verification.
-	// Production will need proper CA trust store wiring.
-	picoquic_set_null_verifier(quic);
+	if (p_verifier) {
+		picoquic_set_verify_certificate_callback(quic, p_verifier, p_free_verifier);
+	} else {
+		picoquic_set_null_verifier(quic);
+	}
 	// NB: the picoquic textlog writes a full per-packet trace to stdout
 	// synchronously; under multi-session load the flush to stdout/journald blocks
 	// the picoquic network thread and the whole server stalls (every client goes
@@ -803,6 +969,8 @@ void *_create_wt_session_backend(WebTransportPeer *p_peer, const char *p_host, i
 	wctx->cnx = cnx;
 	wctx->h3_ctx = h3_ctx;
 	wctx->control_stream = stream_ctx;
+	wctx->control_stream_id = stream_ctx->stream_id;
+	wctx->direct = p_direct;
 	wctx->peer = p_peer;
 	wctx->session_state.set(WebTransportPeer::SESSION_QUIC_HANDSHAKING);
 	// Defer the Extended CONNECT until callback_almost_ready, when 1-RTT
@@ -847,6 +1015,10 @@ void *_create_wt_session_backend(WebTransportPeer *p_peer, const char *p_host, i
 		return nullptr;
 	}
 	return wctx;
+}
+
+void *_create_wt_session_backend(WebTransportPeer *p_peer, const char *p_host, int p_port, const char *p_path) {
+	return _open_wt_session(p_peer, p_host, p_port, p_path, nullptr, nullptr, false);
 }
 
 void _destroy_wt_session_backend(void *p_ctx) {
@@ -955,6 +1127,351 @@ void _set_wt_session_state(void *p_ctx, int p_state) {
 	if (p_ctx) {
 		static_cast<WTSessionCtx *>(p_ctx)->session_state.set(p_state);
 	}
+}
+
+// ---- connect_to_url: a WebTransport client with the browser's trust rules ----
+
+// serverCertificateHashes: accept the server only if the SHA-256 of its leaf
+// certificate is pinned, then check its handshake signature with the leaf key.
+struct PinnedCertificateVerifier {
+	ptls_verify_certificate_t super; // First member: picotls hands back &super.
+	LocalVector<uint8_t> hashes; // SHA-256 digests, 32 bytes each.
+};
+
+int _verify_pinned_certificate(ptls_verify_certificate_t *p_self, ptls_t *p_tls, const char *p_server_name,
+		int (**r_verify_sign)(void *, uint16_t, ptls_iovec_t, ptls_iovec_t), void **r_verify_data,
+		ptls_iovec_t *p_certs, size_t p_num_certs) {
+	(void)p_tls;
+	(void)p_server_name;
+	*r_verify_sign = nullptr;
+	*r_verify_data = nullptr;
+	if (p_num_certs == 0) {
+		return PTLS_ALERT_CERTIFICATE_REQUIRED;
+	}
+	const PinnedCertificateVerifier *verifier = reinterpret_cast<const PinnedCertificateVerifier *>(p_self);
+	uint8_t digest[32];
+	if (CryptoCore::sha256(p_certs[0].base, p_certs[0].len, digest) != OK) {
+		return PTLS_ERROR_LIBRARY;
+	}
+	bool pinned = false;
+	for (uint32_t offset = 0; offset + 32 <= verifier->hashes.size(); offset += 32) {
+		if (memcmp(verifier->hashes.ptr() + offset, digest, 32) == 0) {
+			pinned = true;
+			break;
+		}
+	}
+	if (!pinned) {
+		return PTLS_ALERT_BAD_CERTIFICATE;
+	}
+
+	mbedtls_x509_crt leaf;
+	mbedtls_x509_crt_init(&leaf);
+	int ret = mbedtls_x509_crt_parse_der(&leaf, p_certs[0].base, p_certs[0].len) == 0 ? 0 : PTLS_ALERT_BAD_CERTIFICATE;
+	if (ret == 0) {
+		mbedtls_message_verify_ctx_t *message_verify_ctx = (mbedtls_message_verify_ctx_t *)malloc(sizeof(mbedtls_message_verify_ctx_t));
+		psa_key_attributes_t attributes = psa_key_attributes_init();
+		size_t key_index = 0;
+		size_t key_length = 0;
+		if (message_verify_ctx == nullptr) {
+			ret = PTLS_ERROR_NO_MEMORY;
+		} else {
+			ret = ptls_mbedtls_get_public_key_info(leaf.pk_raw.p, leaf.pk_raw.len, &attributes, &key_index, &key_length);
+			if (ret == 0 && psa_import_key(&attributes, leaf.pk_raw.p + key_index, key_length, &message_verify_ctx->key_id) != PSA_SUCCESS) {
+				ret = PTLS_ERROR_LIBRARY;
+			}
+			if (ret == 0) {
+				*r_verify_sign = mbedtls_verify_sign;
+				*r_verify_data = message_verify_ctx;
+			} else {
+				free(message_verify_ctx);
+			}
+		}
+	}
+	mbedtls_x509_crt_free(&leaf);
+	return ret;
+}
+
+void _free_pinned_verifier(ptls_verify_certificate_t *p_verifier) {
+	delete reinterpret_cast<PinnedCertificateVerifier *>(p_verifier);
+}
+
+// Without pins, trust what the engine's TLS trusts: the configured bundle, else
+// the system store. picoquic checks the chain and the host name.
+ptls_verify_certificate_t *_create_ca_verifier() {
+	String bundle;
+	const String override_path = GLOBAL_GET("network/tls/certificate_bundle_override");
+	if (!override_path.is_empty()) {
+		bundle = FileAccess::get_file_as_string(override_path);
+	} else {
+		bundle = OS::get_singleton()->get_system_ca_certificates();
+	}
+	if (bundle.is_empty()) {
+		ERR_PRINT("WebTransportPeer: no CA certificates to verify the server with.");
+		return nullptr;
+	}
+	CharString pem = bundle.utf8();
+	mbedtls_x509_crt *trust_ca = (mbedtls_x509_crt *)malloc(sizeof(mbedtls_x509_crt));
+	if (trust_ca == nullptr) {
+		return nullptr;
+	}
+	mbedtls_x509_crt_init(trust_ca);
+	// A bundle with a few unparsable entries still yields the rest.
+	if (mbedtls_x509_crt_parse(trust_ca, (const unsigned char *)pem.get_data(), pem.size()) < 0 || trust_ca->raw.p == nullptr) {
+		mbedtls_x509_crt_free(trust_ca);
+		free(trust_ca);
+		return nullptr;
+	}
+	ptls_mbedtls_verify_certificate_t *verifier = ptls_mbedssl_init_verify_certificate_complete(trust_ca, nullptr, nullptr, nullptr);
+	if (verifier == nullptr) {
+		mbedtls_x509_crt_free(trust_ca);
+		free(trust_ca);
+		return nullptr;
+	}
+	return &verifier->super;
+}
+
+bool _parse_https_url(const String &p_url, String &r_host, int &r_port, String &r_path) {
+	if (!p_url.begins_with("https://")) {
+		return false;
+	}
+	const String rest = p_url.substr(8);
+	const int slash = rest.find("/");
+	const String authority = slash < 0 ? rest : rest.substr(0, slash);
+	r_path = slash < 0 ? String("/") : rest.substr(slash);
+	r_port = 443;
+	String port_text;
+	if (authority.begins_with("[")) {
+		const int close = authority.find("]");
+		if (close < 0) {
+			return false;
+		}
+		r_host = authority.substr(1, close - 1);
+		const String after = authority.substr(close + 1);
+		if (!after.is_empty()) {
+			if (!after.begins_with(":")) {
+				return false;
+			}
+			port_text = after.substr(1);
+		}
+	} else {
+		const int colon = authority.rfind(":");
+		r_host = colon < 0 ? authority : authority.substr(0, colon);
+		if (colon >= 0) {
+			port_text = authority.substr(colon + 1);
+		}
+	}
+	if (!port_text.is_empty()) {
+		if (!port_text.is_valid_int()) {
+			return false;
+		}
+		r_port = port_text.to_int();
+	}
+	return !r_host.is_empty() && r_port > 0 && r_port < 65536;
+}
+
+// A pin is the base64 (url-safe or standard) encoding of a 32-byte SHA-256.
+bool _decode_certificate_hash(const String &p_text, uint8_t *r_digest) {
+	String text = p_text.strip_edges().replace("-", "+").replace("_", "/");
+	while (text.length() % 4 != 0) {
+		text += "=";
+	}
+	const CharString ascii = text.ascii();
+	uint8_t decoded[48];
+	size_t decoded_length = 0;
+	if (CryptoCore::b64_decode(decoded, sizeof(decoded), &decoded_length, (const uint8_t *)ascii.get_data(), ascii.length()) != OK || decoded_length != 32) {
+		return false;
+	}
+	memcpy(r_digest, decoded, 32);
+	return true;
+}
+
+void *_connect_wt_url(WebTransportPeer *p_peer, const String &p_url, const String &p_certificate_hashes) {
+	String host;
+	int port = 0;
+	String path;
+	if (!_parse_https_url(p_url, host, port, path)) {
+		ERR_PRINT(vformat("WebTransportPeer: not an https URL: %s", p_url));
+		return nullptr;
+	}
+	ptls_verify_certificate_t *verifier = nullptr;
+	picoquic_free_verify_certificate_ctx free_verifier = nullptr;
+	const PackedStringArray pins = p_certificate_hashes.split(",", false);
+	if (!pins.is_empty()) {
+		PinnedCertificateVerifier *pinned = new PinnedCertificateVerifier();
+		pinned->super.cb = _verify_pinned_certificate;
+		pinned->super.algos = mbedtls_verify_sign_algos;
+		for (const String &pin : pins) {
+			uint8_t digest[32];
+			if (!_decode_certificate_hash(pin, digest)) {
+				ERR_PRINT(vformat("WebTransportPeer: not a SHA-256 certificate hash: %s", pin));
+				delete pinned;
+				return nullptr;
+			}
+			for (uint8_t byte : digest) {
+				pinned->hashes.push_back(byte);
+			}
+		}
+		verifier = &pinned->super;
+		free_verifier = _free_pinned_verifier;
+	} else {
+		verifier = _create_ca_verifier();
+		free_verifier = ptls_mbedtls_dispose_verify_certificate;
+		if (verifier == nullptr) {
+			return nullptr;
+		}
+	}
+	const CharString host_utf8 = host.utf8();
+	const CharString path_utf8 = path.utf8();
+	return _open_wt_session(p_peer, host_utf8.get_data(), port, path_utf8.get_data(), verifier, free_verifier, true);
+}
+
+WTSessionCtx *_direct_session(void *p_context) {
+	WTSessionCtx *wctx = static_cast<WTSessionCtx *>(p_context);
+	return (wctx && wctx->direct) ? wctx : nullptr;
+}
+
+void _wake_network_thread(WTSessionCtx *p_wctx) {
+	if (p_wctx->thread_ctx) {
+		picoquic_wake_up_network_thread(p_wctx->thread_ctx);
+	}
+}
+
+int _direct_datagram_count(void *p_context) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	if (!wctx) {
+		return 0;
+	}
+	MutexLock lock(wctx->direct_mutex);
+	return wctx->datagrams_in.size();
+}
+
+PackedByteArray _direct_get_datagram(void *p_context) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	if (!wctx) {
+		return PackedByteArray();
+	}
+	MutexLock lock(wctx->direct_mutex);
+	if (wctx->datagrams_in.is_empty()) {
+		return PackedByteArray();
+	}
+	PackedByteArray datagram = wctx->datagrams_in.front()->get();
+	wctx->datagrams_in.pop_front();
+	return datagram;
+}
+
+int _direct_open_stream(void *p_context) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	if (!wctx || wctx->session_state.get() != WebTransportPeer::SESSION_OPEN) {
+		return -1;
+	}
+	int handle = 0;
+	{
+		MutexLock lock(wctx->direct_mutex);
+		handle = wctx->next_stream_handle++;
+		wctx->streams.insert(handle, DirectStream());
+		DirectWork work;
+		work.kind = DIRECT_OPEN;
+		work.handle = handle;
+		wctx->direct_work.push_back(std::move(work));
+	}
+	_wake_network_thread(wctx);
+	return handle;
+}
+
+Error _direct_push_write(void *p_context, int p_stream_id, const uint8_t *p_bytes, int p_length, bool p_fin) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	if (!wctx) {
+		return ERR_UNCONFIGURED;
+	}
+	{
+		MutexLock lock(wctx->direct_mutex);
+		DirectStream *stream = wctx->streams.getptr(p_stream_id);
+		if (!stream || stream->failed || stream->closed || stream->finish_sent) {
+			return ERR_CONNECTION_ERROR;
+		}
+		stream->finish_sent = p_fin;
+		DirectWork work;
+		work.kind = DIRECT_WRITE;
+		work.handle = p_stream_id;
+		work.fin = p_fin;
+		if (p_length > 0) {
+			work.bytes.resize(p_length);
+			memcpy(work.bytes.ptr(), p_bytes, p_length);
+		}
+		wctx->direct_work.push_back(std::move(work));
+	}
+	_wake_network_thread(wctx);
+	return OK;
+}
+
+Error _direct_stream_write(void *p_context, int p_stream_id, const uint8_t *p_bytes, int p_length) {
+	return _direct_push_write(p_context, p_stream_id, p_bytes, p_length, false);
+}
+
+Error _direct_stream_finish(void *p_context, int p_stream_id) {
+	return _direct_push_write(p_context, p_stream_id, nullptr, 0, true);
+}
+
+int _direct_stream_available(void *p_context, int p_stream_id) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	if (!wctx) {
+		return 0;
+	}
+	MutexLock lock(wctx->direct_mutex);
+	const DirectStream *stream = wctx->streams.getptr(p_stream_id);
+	return stream ? (int)stream->received.size() : 0;
+}
+
+PackedByteArray _direct_stream_read(void *p_context, int p_stream_id) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	PackedByteArray bytes;
+	if (!wctx) {
+		return bytes;
+	}
+	MutexLock lock(wctx->direct_mutex);
+	DirectStream *stream = wctx->streams.getptr(p_stream_id);
+	if (!stream || stream->received.is_empty()) {
+		return bytes;
+	}
+	bytes.resize(stream->received.size());
+	memcpy(bytes.ptrw(), stream->received.ptr(), stream->received.size());
+	stream->received.clear();
+	return bytes;
+}
+
+// True once the server finished the stream (or it failed) and every byte was read.
+bool _direct_stream_is_finished(void *p_context, int p_stream_id) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	if (!wctx) {
+		return true;
+	}
+	MutexLock lock(wctx->direct_mutex);
+	const DirectStream *stream = wctx->streams.getptr(p_stream_id);
+	if (!stream) {
+		return true;
+	}
+	return (stream->remote_finished || stream->failed) && stream->received.is_empty();
+}
+
+void _direct_stream_close(void *p_context, int p_stream_id) {
+	WTSessionCtx *wctx = _direct_session(p_context);
+	if (!wctx) {
+		return;
+	}
+	{
+		MutexLock lock(wctx->direct_mutex);
+		DirectStream *stream = wctx->streams.getptr(p_stream_id);
+		if (!stream || stream->closed) {
+			return;
+		}
+		stream->closed = true;
+		stream->received.clear();
+		DirectWork work;
+		work.kind = DIRECT_CLOSE;
+		work.handle = p_stream_id;
+		wctx->direct_work.push_back(std::move(work));
+	}
+	_wake_network_thread(wctx);
 }
 
 // ---- In-process WT echo server for loopback tests -------------------------
@@ -1647,6 +2164,19 @@ void register_quic_picoquic_backend() {
 	WebTransportPeer::send_wt_stream_func = &_send_wt_stream;
 	WebTransportPeer::start_echo_server_func = &_start_echo_server;
 	WebTransportPeer::stop_echo_server_func = &_stop_echo_server;
+	WebTransportPeer::echo_server_certificate_func = []() { return String(_TEST_CERT_PEM); };
+
+	WebTransportPeer::ClientStreamBackend &backend = WebTransportPeer::client_stream_backend;
+	backend.connect_to_url = &_connect_wt_url;
+	backend.get_available_datagram_count = &_direct_datagram_count;
+	backend.get_datagram = &_direct_get_datagram;
+	backend.open_bidirectional_stream = &_direct_open_stream;
+	backend.stream_write = &_direct_stream_write;
+	backend.stream_finish = &_direct_stream_finish;
+	backend.stream_get_available_bytes = &_direct_stream_available;
+	backend.stream_read = &_direct_stream_read;
+	backend.stream_is_finished = &_direct_stream_is_finished;
+	backend.stream_close = &_direct_stream_close;
 	WebTransportPeer::server_listen_func = &_wt_server_listen;
 	WebTransportPeer::server_close_func = &_wt_server_close;
 	WebTransportPeer::server_send_datagram_func = &_wt_server_send_datagram;
@@ -1669,6 +2199,8 @@ void unregister_quic_picoquic_backend() {
 	WebTransportPeer::send_wt_stream_func = nullptr;
 	WebTransportPeer::start_echo_server_func = nullptr;
 	WebTransportPeer::stop_echo_server_func = nullptr;
+	WebTransportPeer::echo_server_certificate_func = nullptr;
+	WebTransportPeer::client_stream_backend = WebTransportPeer::ClientStreamBackend();
 	WebTransportPeer::server_listen_func = nullptr;
 	WebTransportPeer::server_close_func = nullptr;
 	WebTransportPeer::server_send_datagram_func = nullptr;
