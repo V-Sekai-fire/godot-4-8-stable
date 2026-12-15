@@ -62,7 +62,7 @@ jobs:
       - name: Compilation (arm64)
         uses: ./.github/actions/godot-build
         with:
-          scons-flags: ${{ env.SCONS_FLAGS }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} APPLE_TOOLCHAIN_PATH=${{ env.APPLE_TOOLCHAIN_PATH }} APPLE_SDK_PATH=${{ env.APPLE_SDK_PATH }}
+          scons-flags: ${{ env.SCONS_FLAGS }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} APPLE_TOOLCHAIN_PATH=${{ env.APPLE_TOOLCHAIN_PATH }} APPLE_SDK_PATH=${{ env.APPLE_SDK_PATH }} SWIFT_COMPILER=swiftc-apple
           platform: ios
           target: template_release
 

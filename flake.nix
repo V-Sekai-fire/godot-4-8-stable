@@ -262,10 +262,34 @@
           cp -r MoltenVK/MoltenVK/static/MoltenVK.xcframework "$out/"
         '';
       };
+      # Godot compiles drivers/apple_embedded's Swift for iOS and visionOS. A Linux Swift's resource dir
+      # (lib/swift) carries swift-corelibs' Linux CoreFoundation, dispatch and os headers, which shadow the
+      # SDK's and break its Foundation, and Godot's osxcross path points -resource-dir at an Xcode.app that is
+      # not here. swiftc-apple drops any -resource-dir and gives one with only clang's headers and the Swift
+      # shims, also as SwiftShims/, where clang finds that module when it builds Swift from the SDK's interface.
+      swiftDarwinResources = pkgs.runCommand "swift-darwin-resources-${pkgs.swift.version}" { } ''
+        mkdir -p "$out"
+        ln -s ${pkgs.swift}/lib/swift/clang "$out/clang"
+        ln -s ${pkgs.swift}/lib/swift/shims "$out/shims"
+        ln -s ${pkgs.swift}/lib/swift/shims "$out/SwiftShims"
+      '';
+      swiftcApple = pkgs.writeShellScriptBin "swiftc-apple" ''
+        args=()
+        while [ $# -gt 0 ]; do
+          if [ "$1" = -resource-dir ]; then
+            shift 2
+            continue
+          fi
+          args+=("$1")
+          shift
+        done
+        exec ${pkgs.swift}/bin/swiftc "''${args[@]}" -resource-dir ${swiftDarwinResources}
+      '';
       llvmApple = pkgs.llvmPackages_21;
       appleShell = pkgs.mkShellNoCC {
         packages = sconsTools ++ [
           nixScons
+          swiftcApple
           llvmApple.clang-unwrapped
           llvmApple.lld
           llvmApple.llvm
