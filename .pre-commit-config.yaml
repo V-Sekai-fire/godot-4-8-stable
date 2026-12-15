@@ -6,6 +6,7 @@ exclude: |
   (?x)^(
     .*thirdparty/.*|
     .*-(dll|dylib|so)_wrap\.[ch]|
+    .*\.lean|
     platform/android/java/editor/src/main/java/com/android/.*
   )$
 
@@ -230,12 +231,3 @@ repos:
 #     - id: new-local-hook
 # To add external repo hooks, bring the indentation back to:
 # - repo: my-remote-hook
-    .*\.lean|
-    proofs/.*|
-    platform/android/java/editor/src/main/java/com/android/.*|
-    platform/android/java/lib/src/main/java/com/google/.*
-    rev: v22.1.5
-        additional_dependencies: [clangd, clang-tidy==22.1.7]
-    rev: v0.15.20
-    rev: v1.19.1
-          - "@eslint/js@^9.12.0"
