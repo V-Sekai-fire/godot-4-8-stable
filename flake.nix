@@ -93,10 +93,20 @@
       # --- Web ----------------------------------------------------------------------------------------
       # The store copy of emscripten's cache is read only, and emcc writes the libraries it builds on
       # demand, so the shell copies it once to a writable place.
+      # platform/web runs `node <dir of emcc>/node_modules/.bin/google-closure-compiler`, emsdk's layout. In
+      # nixpkgs emcc is a wrapper in bin/ and that .bin entry is a copy of the package directory, which node
+      # loads as a library and exits 0 without writing anything. This puts emscripten's commands next to a
+      # node_modules/.bin entry that is the compiler's CLI script.
+      emscriptenTools = pkgs.runCommand "emscripten-tools-${pkgs.emscripten.version}" { } ''
+        mkdir -p "$out/bin/node_modules/.bin"
+        ln -s ${pkgs.emscripten}/bin/* "$out/bin/"
+        ln -s ${pkgs.emscripten}/share/emscripten/node_modules/google-closure-compiler/cli.js \
+          "$out/bin/node_modules/.bin/google-closure-compiler"
+      '';
       webShell = pkgs.mkShell {
         packages = sconsTools ++ [
           nixScons
-          pkgs.emscripten
+          emscriptenTools
           pkgs.nodejs
         ];
         shellHook = ''
