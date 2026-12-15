@@ -523,18 +523,8 @@
 
 /thirdparty/                                  @godotengine/buildsystem
 /thirdparty/jolt_physics/                     @godotengine/buildsystem @godotengine/jolt-physics
-/drivers/dummy/                               @godotengine/rendering
-/drivers/spirv-reflect/                       @godotengine/rendering
-/editor/translations/                         @godotengine/i18n
-/modules/gdscript/editor/                     @godotengine/gdscript @godotengine/script-editor
-/modules/regex/                               @godotengine/core
-/modules/regex/doc_classes/                   @godotengine/core @godotengine/documentation
-/modules/regex/tests/                         @godotengine/core @godotengine/tests
-/scene/resources/audio*                       @godotengine/audio
-# Buildsystem (After everything to catch all)
-/*.*                                          @godotengine/buildsystem
-*.py                                          @godotengine/buildsystem
-SConstruct                                    @godotengine/buildsystem
-SCsub                                         @godotengine/buildsystem
+
+
 # V-Sekai Speech
+
 /modules/speech/                              @fire
