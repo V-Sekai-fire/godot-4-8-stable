@@ -1,0 +1,28 @@
+name: Set up Nix
+description: >-
+  Install Nix with public caches only (cache.nixos.org and the nix-community Cachix cache; no login to any
+  cache), enter one of flake.nix's devshells and export its environment, shellHook included, to the steps
+  that follow, so they run on the shell's tools.
+inputs:
+  shell:
+    description: The devShells attribute of flake.nix to enter, such as linux, web or android.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Nix
+      uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
+      with:
+        extra-conf: |
+          extra-substituters = https://nix-community.cachix.org
+          extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
+
+    - name: Enter the ${{ inputs.shell }} devshell
+      shell: bash
+      env:
+        DEVSHELL: ${{ inputs.shell }}
+      run: |
+        set -euo pipefail
+        env -0 > "$RUNNER_TEMP/env.before"
+        nix develop ".#$DEVSHELL" --command bash -c 'env -0' > "$RUNNER_TEMP/env.after"
+        python3 .github/actions/nix-setup/export_env.py "$RUNNER_TEMP/env.before" "$RUNNER_TEMP/env.after"

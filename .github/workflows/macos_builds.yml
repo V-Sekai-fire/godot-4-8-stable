@@ -1,0 +1,129 @@
+name: 🍎 macOS Builds
+on:
+  workflow_call:
+  workflow_dispatch:
+
+# Global Settings
+env:
+  SCONS_FLAGS: >-
+    dev_mode=yes
+    module_text_server_fb_enabled=yes
+
+jobs:
+  build-macos:
+    # From https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#choosing-github-hosted-runners
+    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Editor (target=editor)
+            cache-name: macos-editor
+            target: editor
+            bin: ./bin/godot.macos.editor.universal
+
+          - name: Template (target=template_release)
+            cache-name: macos-template
+            target: template_release
+            scons-flags: debug_symbols=no
+            bin: ./bin/godot.macos.template_release.universal
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      # clang, ld64.lld and the build tools from flake.nix; the Xcode 26.5 SDKs from the private
+      # repository-apple-sdks release. This builds for Apple from Linux, so it runs on Linux.
+      - name: Set up the Nix toolchain
+        uses: ./.github/actions/nix-setup
+        with:
+          shell: apple
+
+      - name: Apple SDK and toolchain
+        id: apple-sdk
+        uses: ./.github/actions/apple-sdk
+        with:
+          platform: macos
+          app-id: ${{ secrets.PERSONA_APP_ID }}
+          app-private-key: ${{ secrets.PERSONA_APP_PRIVATE_KEY }}
+
+      # install_angle.py fetches the macOS libraries only on a macOS host, so ANGLE stays off here.
+
+      - name: Download pre-built AccessKit
+        shell: sh
+        id: accesskit-sdk
+        run: |
+          if python3 ./misc/scripts/install_accesskit.py; then
+            echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::AccessKit SDK installation failed, building without AccessKit support."
+            echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+
+
+      - name: Compilation (x86_64)
+        uses: ./.github/actions/godot-build
+        with:
+          # Silence warning about Metal not being supported in x86_64 builds using `metal=no`.
+          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=x86_64 osxcross_sdk=${{ steps.apple-sdk.outputs.osxcross-sdk }} vulkan=yes vulkan_sdk_path=${{ env.MOLTENVK_XCFRAMEWORK }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=no metal=no
+          platform: macos
+          target: ${{ matrix.target }}
+
+      - name: Compilation (arm64)
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=arm64 osxcross_sdk=${{ steps.apple-sdk.outputs.osxcross-sdk }} vulkan=yes vulkan_sdk_path=${{ env.MOLTENVK_XCFRAMEWORK }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=no
+          platform: macos
+          target: ${{ matrix.target }}
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      - name: Prepare artifact
+        run: |
+          llvm-lipo -create ./bin/godot.macos.${{ matrix.target }}.x86_64 ./bin/godot.macos.${{ matrix.target }}.arm64 -output ./bin/godot.macos.${{ matrix.target }}.universal
+          rm ./bin/godot.macos.${{ matrix.target }}.x86_64 ./bin/godot.macos.${{ matrix.target }}.arm64
+          rm -rf ./bin/build_deps
+          llvm-strip bin/godot.*
+          chmod +x bin/godot.*
+
+      - name: Upload artifact
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: ${{ matrix.cache-name }}
+
+  # The binaries are cross-built on Linux; their tests run on a Mac.
+  test-macos:
+    needs: build-macos
+    runs-on: macos-26
+    name: Unit tests (editor)
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download the editor
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-editor
+          path: bin
+
+      - name: Unit tests
+        run: |
+          chmod +x ./bin/godot.macos.editor.universal
+          ./bin/godot.macos.editor.universal --version
+          ./bin/godot.macos.editor.universal --help
+          ./bin/godot.macos.editor.universal --test --force-colors

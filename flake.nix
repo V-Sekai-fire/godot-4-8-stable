@@ -1,13 +1,26 @@
 {
-  description = "Godot 4.8 with the V-Sekai branches: a Linux editor with the unit tests, and a shell to build any branch";
+  description = "Godot 4.8 CI toolchains: a shell per build lane, and a Linux editor with the unit tests";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # Public sources only: nixpkgs from FlakeHub's public flake, binaries from cache.nixos.org and the public
+  # nix-community Cachix cache. Nothing logs in to a cache of ours.
+  inputs.nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
+
+  nixConfig = {
+    extra-substituters = [ "https://nix-community.cachix.org" ];
+    extra-trusted-public-keys = [ "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=" ];
+  };
 
   outputs =
     { self, nixpkgs }:
     let
       system = "x86_64-linux";
-      pkgs = import nixpkgs { inherit system; };
+      pkgs = import nixpkgs {
+        inherit system;
+        config = {
+          allowUnfree = true;
+          android_sdk.accept_license = true;
+        };
+      };
       lib = pkgs.lib;
       version = "0.0.0-${self.shortRev or "dirty"}";
 
@@ -16,27 +29,206 @@
         pkgs.python3
         # SConstruct asks pkg-config about every platform while it reads the build files.
         pkgs.pkg-config
-        # Wayland's protocol headers are generated at build time; without the scanner the build drops Wayland.
-        pkgs.wayland-scanner
+        pkgs.git
       ];
 
-      # The editor with the doctest suite compiled in. X11, Wayland, audio and the GPU drivers are loaded at
-      # run time (use_sowrap), so the build needs no system libraries and the tests run headless.
+      # SCons gives the compiler a clean environment, and the Nix compiler wrappers read NIX_*, so every
+      # lane runs scons through this: `nix-scons platform=... target=...`.
+      nixScons = pkgs.writeShellScriptBin "nix-scons" ''
+        exec scons import_env_vars="$(env | grep -o '^NIX_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
+      '';
+
+      # --- Linux --------------------------------------------------------------------------------------
+      # GCC is the default compiler; clang, lld and mold serve the use_llvm and linker= jobs. .NET 8 builds
+      # the C# glue and assemblies of the Mono jobs.
+      linuxShell = pkgs.mkShell {
+        packages = sconsTools ++ [
+          nixScons
+          # Wayland's protocol headers are generated at build time; without the scanner the build drops Wayland.
+          pkgs.wayland-scanner
+          pkgs.clang
+          pkgs.lld
+          pkgs.llvm
+          pkgs.mold
+          pkgs.clang-tools
+          pkgs.dotnet-sdk_10
+        ];
+        DOTNET_NOLOGO = "1";
+        DOTNET_CLI_TELEMETRY_OPTOUT = "1";
+      };
+
+      # The oldest versions SConstruct accepts (EnsureSConsVersion 4.4, EnsurePythonVersion 3.10). Python
+      # 3.10 has left nixpkgs, so the oldest one it still has stands in.
+      sconsLegacy = pkgs.python311.pkgs.buildPythonApplication {
+        pname = "scons";
+        version = "4.4.0";
+        src = pkgs.fetchurl {
+          url = "https://files.pythonhosted.org/packages/source/S/SCons/SCons-4.4.0.tar.gz";
+          hash = "sha256-dwPE6dIgC0hUoxgAwdvUWH4fqG519YeVx0C8+n7Kfqo=";
+        };
+        pyproject = true;
+        build-system = [ pkgs.python311.pkgs.setuptools ];
+        doCheck = false;
+      };
+      linuxLegacyShell = linuxShell.overrideAttrs (old: {
+        nativeBuildInputs =
+          builtins.filter (p: p != pkgs.scons && p != pkgs.python3) (old.nativeBuildInputs or [ ])
+          ++ [
+            sconsLegacy
+            pkgs.python311
+          ];
+      });
+
+      # --- Static checks ------------------------------------------------------------------------------
+      checksShell = pkgs.mkShell {
+        packages = [
+          pkgs.prek
+          pkgs.git
+          pkgs.python3
+          pkgs.nodejs
+          pkgs.dotnet-sdk_10
+        ];
+      };
+
+      # --- Web ----------------------------------------------------------------------------------------
+      # The store copy of emscripten's cache is read only, and emcc writes the libraries it builds on
+      # demand, so the shell copies it once to a writable place.
+      webShell = pkgs.mkShell {
+        packages = sconsTools ++ [
+          nixScons
+          pkgs.emscripten
+          pkgs.nodejs
+        ];
+        shellHook = ''
+          export EM_CACHE="''${EM_CACHE:-''${XDG_CACHE_HOME:-$HOME/.cache}/godot-emscripten-${pkgs.emscripten.version}}"
+          if [ ! -d "$EM_CACHE" ]; then
+            cp -r --no-preserve=mode ${pkgs.emscripten}/share/emscripten/cache "$EM_CACHE"
+          fi
+        '';
+      };
+
+      # --- Windows, cross-built from Linux -------------------------------------------------------------
+      # MinGW GCC with the UCRT runtime, as nixpkgs builds it.
+      mingw = pkgs.pkgsCross.mingw-ucrt-x86_64;
+      mingwShell = mingw.mkShell {
+        nativeBuildInputs = sconsTools ++ [ nixScons ];
+        buildInputs = [ mingw.windows.pthreads ];
+      };
+
+      # llvm-mingw, the release the desk uses, patched to run from the store.
+      llvmMingwVersion = "20260922";
+      llvmMingw = pkgs.stdenv.mkDerivation {
+        pname = "llvm-mingw";
+        version = llvmMingwVersion;
+        src = pkgs.fetchurl {
+          url = "https://github.com/mstorsjo/llvm-mingw/releases/download/${llvmMingwVersion}/llvm-mingw-${llvmMingwVersion}-ucrt-ubuntu-22.04-x86_64.tar.xz";
+          hash = "sha256-u3u3ZUsz1aqHEqy4N8ljsuDFY1JWDHYQUnCjJoxmXCE=";
+        };
+        nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+        buildInputs = [
+          pkgs.stdenv.cc.cc.lib
+          pkgs.zlib
+          pkgs.zstd
+          pkgs.libxml2_13
+          pkgs.xz
+          pkgs.ncurses
+          pkgs.python3
+        ];
+        dontConfigure = true;
+        dontBuild = true;
+        dontStrip = true;
+        installPhase = ''
+          mkdir -p "$out"
+          cp -a . "$out/"
+        '';
+      };
+      llvmMingwShell = pkgs.mkShellNoCC {
+        packages = sconsTools ++ [
+          nixScons
+          llvmMingw
+        ];
+        shellHook = ''
+          export MINGW_PREFIX=${llvmMingw}
+        '';
+      };
+
+      # --- Android ------------------------------------------------------------------------------------
+      # The SDK platform, build tools and NDK that platform/android pins.
+      androidComposition = pkgs.androidenv.composeAndroidPackages {
+        platformVersions = [ "36" ];
+        buildToolsVersions = [ "36.1.0" ];
+        includeNDK = true;
+        ndkVersions = [ "29.0.14206865" ];
+        cmdLineToolsVersion = "latest";
+      };
+      androidSdk = androidComposition.androidsdk;
+      androidShell = pkgs.mkShell {
+        packages = sconsTools ++ [
+          nixScons
+          pkgs.jdk17
+          androidSdk
+        ];
+        shellHook = ''
+          export ANDROID_HOME=${androidSdk}/libexec/android-sdk
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/29.0.14206865"
+          export JAVA_HOME=${pkgs.jdk17.home}
+        '';
+      };
+
+      # --- Apple, cross-built from Linux with osxcross ------------------------------------------------
+      # osxcross's llvm flavor wraps this clang and ld64.lld. Its SDKs come from the private
+      # repository-apple-sdks release, so osxcross itself is built in the job (misc/nix/osxcross.sh), not
+      # here. gcc builds osxcross's own tools; the unwrapped clang compiles for Apple targets, where the
+      # Linux wrapper's flags do not belong.
+      # MoltenVK's static universal library: the macOS build links it as Vulkan (vulkan_sdk_path).
+      moltenvk = pkgs.stdenvNoCC.mkDerivation {
+        pname = "moltenvk-macos";
+        version = "1.4.2";
+        src = pkgs.fetchurl {
+          url = "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar";
+          hash = "sha256-+VdlpiKct7kVmQookM4S6+NqcwsCFUXT1SrmnOTEAk4=";
+        };
+        sourceRoot = ".";
+        dontBuild = true;
+        installPhase = ''
+          mkdir -p "$out"
+          cp -r MoltenVK/MoltenVK/static/MoltenVK.xcframework "$out/"
+        '';
+      };
+      llvmApple = pkgs.llvmPackages_21;
+      appleShell = pkgs.mkShellNoCC {
+        packages = sconsTools ++ [
+          nixScons
+          llvmApple.clang-unwrapped
+          llvmApple.lld
+          llvmApple.llvm
+          pkgs.gcc
+          pkgs.cmake
+          pkgs.gnumake
+          pkgs.xz
+          pkgs.bzip2
+          pkgs.patch
+          pkgs.cpio
+          pkgs.which
+          pkgs.gh
+        ];
+        MOLTENVK_XCFRAMEWORK = "${moltenvk}/MoltenVK.xcframework";
+      };
+
+      # --- Pure build: the Linux editor and its unit tests ---------------------------------------------
       editorFlags = [
         "platform=linuxbsd"
         "target=editor"
         "tests=yes"
       ];
-      editorBinary = "bin/godot.linuxbsd.editor.x86_64";
-
       linuxEditor = pkgs.stdenv.mkDerivation {
         pname = "godot.linuxbsd.editor.x86_64";
         inherit version;
         src = self;
-        nativeBuildInputs = sconsTools;
+        nativeBuildInputs = sconsTools ++ [ pkgs.wayland-scanner ];
         enableParallelBuilding = true;
         dontStrip = true;
-        # SCons gives the compiler a clean environment, and the Nix compiler wrapper reads NIX_*.
         buildPhase = ''
           runHook preBuild
           scons -j"$NIX_BUILD_CORES" ${lib.escapeShellArgs editorFlags} \
@@ -45,7 +237,7 @@
         '';
         installPhase = ''
           runHook preInstall
-          install -Dm755 ${editorBinary} "$out/bin/godot"
+          install -Dm755 bin/godot.linuxbsd.editor.x86_64 "$out/bin/godot"
           {
             echo "source tree: ${self.rev or "dirty"}"
             echo "scons flags: ${lib.concatStringsSep " " editorFlags}"
@@ -54,15 +246,18 @@
           runHook postInstall
         '';
       };
-
       # The doctest suite, run from the source root: outside it doctest reports "Test data not found".
       unitTests = pkgs.runCommand "godot-unit-tests" { } ''
         cp -r ${self} src
         chmod -R u+w src
         cd src
-        export HOME="$TMPDIR"
+        export HOME="$TMPDIR" XDG_CACHE_HOME="$TMPDIR/cache" XDG_DATA_HOME="$TMPDIR/data" XDG_CONFIG_HOME="$TMPDIR/config"
         ${linuxEditor}/bin/godot --headless --test --force-colors 2>&1 | tee "$TMPDIR/test.log"
         status=''${PIPESTATUS[0]}
+        if ! grep -Eq 'test cases: *[1-9]' "$TMPDIR/test.log"; then
+          echo "error: no test cases ran" >&2
+          exit 1
+        fi
         if [ "$status" -ne 0 ]; then
           echo "error: the unit tests exited with $status" >&2
           exit "$status"
@@ -70,21 +265,14 @@
         grep -E '^\[doctest\] (test cases|assertions):' "$TMPDIR/test.log" > "$out"
       '';
 
-      # A shell for native Linux builds of any branch (this tree or a dev/* branch checked out elsewhere):
-      # `nix develop <this flake> -c godot-scons target=editor tests=yes`. godot-scons is scons with the Nix
-      # compiler wrapper's NIX_* variables passed through (SCons gives the compiler a clean environment) and a
-      # shared object cache, so a rebuild of any branch reuses what an earlier one compiled. The cache defaults
-      # to ~/.cache/entities-godot/scons; set GODOT_SCONS_CACHE to move it, or pass cache_path= yourself.
+      # godot-scons and godot-host: local builds of any branch with a shared object cache, and running the
+      # result with a window on a non-NixOS host.
       godotScons = pkgs.writeShellScriptBin "godot-scons" ''
         cache="''${GODOT_SCONS_CACHE:-''${XDG_CACHE_HOME:-$HOME/.cache}/entities-godot/scons}"
         mkdir -p "$cache"
         exec scons platform=linuxbsd cache_path="$cache" \
           import_env_vars="$(env | grep -o '^NIX_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
       '';
-      # godot-host runs a devshell-built Godot with a window: the binary uses nixpkgs' glibc, so it cannot find the
-      # host's GPU driver, Wayland or X11 libraries by itself. It links every host library except glibc's own into
-      # ~/.cache/entities-godot/host-libs (made once) and puts that folder on LD_LIBRARY_PATH. The host libraries
-      # need an older or equal glibc, which nixpkgs' newer one provides.
       godotHost = pkgs.writeShellScriptBin "godot-host" ''
         libs="''${XDG_CACHE_HOME:-$HOME/.cache}/entities-godot/host-libs"
         if [ ! -d "$libs" ]; then
@@ -105,16 +293,29 @@
     {
       packages.${system} = {
         linux-editor = linuxEditor;
+        llvm-mingw = llvmMingw;
+        android-sdk = androidSdk;
+        moltenvk = moltenvk;
         default = linuxEditor;
       };
 
       checks.${system}.unit-tests = unitTests;
 
-      devShells.${system}.default = pkgs.mkShell {
-        packages = sconsTools ++ [
-          godotScons
-          godotHost
-        ];
+      devShells.${system} = {
+        default = linuxShell.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+            godotScons
+            godotHost
+          ];
+        });
+        linux = linuxShell;
+        linux-legacy = linuxLegacyShell;
+        checks = checksShell;
+        web = webShell;
+        mingw = mingwShell;
+        llvm-mingw = llvmMingwShell;
+        android = androidShell;
+        apple = appleShell;
       };
 
       formatter.${system} = pkgs.nixfmt;

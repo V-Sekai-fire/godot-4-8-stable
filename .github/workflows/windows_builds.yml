@@ -1,0 +1,258 @@
+name: 🏁 Windows Builds
+on:
+  workflow_call:
+  workflow_dispatch:
+
+# Global Settings
+env:
+  SCONS_FLAGS: >-
+    dev_mode=yes
+    module_text_server_fb_enabled=yes
+    debug_symbols=no
+  SCONS_CACHE_MSVC_CONFIG: true
+  PYTHONIOENCODING: utf8
+
+jobs:
+  build-windows:
+    # Windows 10 with latest image
+    runs-on: windows-latest
+    name: ${{ matrix.name }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Editor (target=editor)
+            cache-name: windows-editor
+            target: editor
+            scons-flags: >-
+              windows_subsystem=console
+              vsproj=yes
+              vsproj_gen_only=no
+            bin: ./bin/godot.windows.editor.x86_64.exe
+            compiler: msvc
+
+          - name: Editor w/ clang-cl (target=editor, use_llvm=yes)
+            cache-name: windows-editor-clang
+            target: editor
+            scons-flags: >-
+              windows_subsystem=console
+              use_llvm=yes
+            bin: ./bin/godot.windows.editor.x86_64.llvm.exe
+            compiler: clang
+
+          - name: Template (target=template_release)
+            cache-name: windows-template
+            target: template_release
+            bin: ./bin/godot.windows.template_release.x86_64.console.exe
+            compiler: msvc
+
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Download Direct3D 12 SDK components
+        shell: sh
+        id: d3d12-sdk
+        run: |
+          if python ./misc/scripts/install_d3d12_sdk_windows.py; then
+            echo "D3D12_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Windows: Direct3D 12 SDK installation failed, building without Direct3D 12 support."
+            echo "D3D12_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+        continue-on-error: true
+
+      - name: Download pre-built ANGLE
+        shell: sh
+        id: angle-sdk
+        run: |
+          if python ./misc/scripts/install_angle.py; then
+            echo "ANGLE_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANGLE SDK installation failed, building without ANGLE support."
+            echo "ANGLE_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download pre-built AccessKit
+        shell: sh
+        id: accesskit-sdk
+        run: |
+          if python ./misc/scripts/install_accesskit.py; then
+            echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::AccessKit SDK installation failed, building without AccessKit support."
+            echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compilation
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} d3d12=${{ steps.d3d12-sdk.outputs.D3D12_ENABLED }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=${{ steps.angle-sdk.outputs.ANGLE_ENABLED }}
+          platform: windows
+          target: ${{ matrix.target }}
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      - name: Prepare artifact
+        if: matrix.compiler == 'msvc'
+        run: |
+          Remove-Item bin/build_deps -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item bin/* -Include *.exp,*.lib,*.pdb -Force
+
+      - name: Upload artifact
+        if: matrix.compiler == 'msvc'
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: ${{ matrix.cache-name }}
+
+      - name: Unit tests
+        run: |
+          ${{ matrix.bin }} --version
+          ${{ matrix.bin }} --help
+          ${{ matrix.bin }} --test --force-colors
+
+  # MinGW GCC and llvm-mingw cross-build on Linux from flake.nix. The editors are built with tests=yes and
+  # run their unit tests on real Windows in the next job.
+  build-windows-cross:
+    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Editor w/ GCC (target=editor, use_mingw=yes, cross)
+            cache-name: windows-editor-gcc
+            shell: mingw
+            target: editor
+            scons-flags: use_mingw=yes windows_subsystem=console tests=yes
+            bin: godot.windows.editor.x86_64.exe
+
+          - name: Template w/ GCC (target=template_release, use_mingw=yes, cross)
+            cache-name: windows-template-gcc
+            shell: mingw
+            target: template_release
+            scons-flags: use_mingw=yes
+            bin: godot.windows.template_release.x86_64.console.exe
+
+          - name: Editor w/ llvm-mingw (target=editor, use_mingw=yes, use_llvm=yes, cross)
+            cache-name: windows-editor-llvm-mingw
+            shell: llvm-mingw
+            target: editor
+            scons-flags: use_mingw=yes use_llvm=yes windows_subsystem=console tests=yes
+            bin: godot.windows.editor.x86_64.llvm.exe
+
+          - name: Template w/ llvm-mingw (target=template_release, use_mingw=yes, use_llvm=yes, cross)
+            cache-name: windows-template-llvm-mingw
+            shell: llvm-mingw
+            target: template_release
+            scons-flags: use_mingw=yes use_llvm=yes
+            bin: godot.windows.template_release.x86_64.llvm.console.exe
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Free disk space on runner
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      - name: Set up the Nix toolchain
+        uses: ./.github/actions/nix-setup
+        with:
+          shell: ${{ matrix.shell }}
+
+      # D3D12 needs the Agility SDK and Mesa NIR, which install_d3d12_sdk_windows.py fetches for MSVC only;
+      # Vulkan and ANGLE (gcc and llvm builds) are on.
+      - name: Download pre-built ANGLE and AccessKit
+        id: deps
+        run: |
+          if python3 ./misc/scripts/install_angle.py; then echo "ANGLE_ENABLED=yes" >> "$GITHUB_OUTPUT"; else echo "ANGLE_ENABLED=no" >> "$GITHUB_OUTPUT"; fi
+          if python3 ./misc/scripts/install_accesskit.py; then echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"; else echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Compilation
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} d3d12=no angle=${{ steps.deps.outputs.ANGLE_ENABLED }} accesskit=${{ steps.deps.outputs.ACCESSKIT_ENABLED }}
+          platform: windows
+          target: ${{ matrix.target }}
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      - name: Prepare artifact
+        run: |
+          rm -rf bin/build_deps bin/obj
+          ls -l bin/
+
+      - name: Upload artifact
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: ${{ matrix.cache-name }}
+
+  # The cross-built binaries on real Windows: the editors run the unit tests, the templates start.
+  test-windows-cross:
+    needs: build-windows-cross
+    runs-on: windows-latest
+    name: Test ${{ matrix.cache-name }} on Windows
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cache-name: windows-editor-gcc
+            bin: godot.windows.editor.x86_64.exe
+            unit-tests: true
+          - cache-name: windows-template-gcc
+            bin: godot.windows.template_release.x86_64.console.exe
+          - cache-name: windows-editor-llvm-mingw
+            bin: godot.windows.editor.x86_64.llvm.exe
+            unit-tests: true
+          - cache-name: windows-template-llvm-mingw
+            bin: godot.windows.template_release.x86_64.llvm.console.exe
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download the build
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.cache-name }}
+          path: bin
+
+      - name: Version
+        run: |
+          ./bin/${{ matrix.bin }} --version
+
+      - name: Unit tests
+        if: matrix.unit-tests
+        run: |
+          ./bin/${{ matrix.bin }} --help
+          ./bin/${{ matrix.bin }} --test --force-colors

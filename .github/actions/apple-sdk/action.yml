@@ -1,0 +1,87 @@
+name: Apple SDKs and osxcross
+description: >-
+  Fetch the Xcode SDK archives from the private V-Sekai-fire/repository-apple-sdks release with a GitHub App
+  token, check them against SHA256SUMS, and build (or restore) osxcross for macOS, or write the iOS or
+  visionOS toolchain wrappers. Run after nix-setup with the apple shell.
+inputs:
+  platform:
+    description: macos, ios or visionos.
+    required: true
+  app-id:
+    description: Client ID of a GitHub App installed on repository-apple-sdks.
+    required: true
+  app-private-key:
+    description: That App's private key.
+    required: true
+outputs:
+  osxcross-sdk:
+    description: The darwinNN.N value scons takes as osxcross_sdk (macos only).
+    value: ${{ steps.osxcross.outputs.osxcross-sdk }}
+runs:
+  using: composite
+  steps:
+    - name: Mint a token for repository-apple-sdks
+      id: token
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: V-Sekai-fire
+        repositories: repository-apple-sdks
+
+    - name: Download and check the SDK archives
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        SDK_RELEASE: v0.0.0-20261102000912-39773a6404cf
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/apple-sdks"
+        cd "$RUNNER_TEMP/apple-sdks"
+        gh release download "$SDK_RELEASE" -R V-Sekai-fire/repository-apple-sdks --clobber
+        sha256sum -c SHA256SUMS
+
+    - name: Restore osxcross
+      if: inputs.platform == 'macos'
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/osxcross
+        key: osxcross-b33c434-v0.0.0-20261102000912-39773a6404cf-${{ hashFiles('flake.lock', '.github/nix/osxcross.sh') }}
+
+    - name: Build osxcross
+      id: osxcross
+      if: inputs.platform == 'macos'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sdk=$(bash .github/nix/osxcross.sh "$RUNNER_TEMP/apple-sdks" "$RUNNER_TEMP/osxcross")
+        echo "osxcross_sdk: $sdk"
+        echo "osxcross-sdk=$sdk" >> "$GITHUB_OUTPUT"
+        echo "OSXCROSS_ROOT=$RUNNER_TEMP/osxcross" >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP/osxcross/target/bin" >> "$GITHUB_PATH"
+
+    - name: Unpack the iOS SDK and write its toolchain
+      if: inputs.platform == 'ios'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tar --warning=no-unknown-keyword -xJf "$RUNNER_TEMP/apple-sdks/iPhoneOS26.5.sdk.tar.xz" -C "$RUNNER_TEMP"
+        bash .github/nix/apple-toolchain.sh "$RUNNER_TEMP/apple-toolchain" arm64-apple-ios- arm64-apple-ios
+        {
+          echo "OSXCROSS_IOS=1"
+          echo "APPLE_TOOLCHAIN_PATH=$RUNNER_TEMP/apple-toolchain"
+          echo "APPLE_SDK_PATH=$(ls -d "$RUNNER_TEMP"/iPhoneOS*.sdk)"
+        } >> "$GITHUB_ENV"
+
+    - name: Unpack the visionOS SDK and write its toolchain
+      if: inputs.platform == 'visionos'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tar --warning=no-unknown-keyword -xJf "$RUNNER_TEMP/apple-sdks/XROS26.5.sdk.tar.xz" -C "$RUNNER_TEMP"
+        bash .github/nix/apple-toolchain.sh "$RUNNER_TEMP/apple-toolchain" arm64-apple-xros- arm64-apple-xros
+        {
+          echo "OSXCROSS_VISIONOS=1"
+          echo "APPLE_TOOLCHAIN_PATH=$RUNNER_TEMP/apple-toolchain"
+          echo "APPLE_SDK_PATH=$(ls -d "$RUNNER_TEMP"/XROS*.sdk)"
+        } >> "$GITHUB_ENV"

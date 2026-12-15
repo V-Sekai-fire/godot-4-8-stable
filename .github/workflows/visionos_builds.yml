@@ -1,0 +1,57 @@
+name: 🕶️ visionOS Builds
+on:
+  workflow_call:
+  workflow_dispatch:
+
+# Global Settings
+env:
+  SCONS_FLAGS: >-
+    dev_mode=yes
+    module_text_server_fb_enabled=yes
+    debug_symbols=no
+
+jobs:
+  visionos-template:
+    # From https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#choosing-github-hosted-runners
+    runs-on: ubuntu-24.04
+    name: Template (target=template_release)
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        continue-on-error: true
+
+      # clang, ld64.lld and the build tools from flake.nix; the Xcode 26.5 SDKs from the private
+      # repository-apple-sdks release. This builds for Apple from Linux, so it runs on Linux.
+      - name: Set up the Nix toolchain
+        uses: ./.github/actions/nix-setup
+        with:
+          shell: apple
+
+      - name: Apple SDK and toolchain
+        id: apple-sdk
+        uses: ./.github/actions/apple-sdk
+        with:
+          platform: visionos
+          app-id: ${{ secrets.PERSONA_APP_ID }}
+          app-private-key: ${{ secrets.PERSONA_APP_PRIVATE_KEY }}
+
+      - name: Compilation (arm64)
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }}
+          platform: visionos
+          target: template_release
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        continue-on-error: true
+
+      - name: Upload artifact
+        uses: ./.github/actions/upload-artifact
