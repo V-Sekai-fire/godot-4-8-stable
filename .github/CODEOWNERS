@@ -506,6 +506,8 @@
 /servers/physics_3d/**/SCsub                  @godotengine/physics @godotengine/buildsystem
 /servers/rendering/                           @godotengine/rendering
 /servers/resonance_audio/                     @fire
+/servers/rendering/**/*.py                    @godotengine/rendering @godotengine/buildsystem
+/servers/rendering/**/SCsub                   @godotengine/rendering @godotengine/buildsystem
 /servers/text/                                @godotengine/gui-nodes
 /servers/text/**/SCsub                        @godotengine/gui-nodes @godotengine/buildsystem
 /servers/xr/                                  @godotengine/xr
