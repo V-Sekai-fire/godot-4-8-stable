@@ -700,10 +700,6 @@ Error ResourceLoaderText::load() {
 					return error;
 				}
 
-				if (type == "PackedScene" && next_tag.name == "node") {
-					res = _parse_node_tag(res, rp);
-				}
-
 				error = OK;
 				break;
 			} else {
@@ -875,10 +871,9 @@ Error ResourceLoaderText::load() {
 			return error;
 		}
 
-		if (!is_scene) {
-			error = OK;
-			return error;
-		}
+		error = OK;
+
+		return error;
 	}
 
 	//for scene files
