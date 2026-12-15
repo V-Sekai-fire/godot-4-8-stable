@@ -42,6 +42,7 @@ Error (*WebTransportPeer::send_wt_datagram_func)(void *, const uint8_t *, size_t
 Error (*WebTransportPeer::send_wt_stream_func)(void *, const uint8_t *, size_t) = nullptr;
 Error (*WebTransportPeer::start_echo_server_func)(int) = nullptr;
 void (*WebTransportPeer::stop_echo_server_func)() = nullptr;
+String (*WebTransportPeer::echo_server_certificate_func)() = nullptr;
 Error (*WebTransportPeer::server_listen_func)(WebTransportPeer *, int, const String &, const uint8_t *, size_t, const char *) = nullptr;
 void (*WebTransportPeer::server_close_func)() = nullptr;
 Error (*WebTransportPeer::server_send_datagram_func)(int, const uint8_t *, size_t) = nullptr;

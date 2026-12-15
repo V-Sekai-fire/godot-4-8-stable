@@ -168,6 +168,8 @@ public:
 	// In-process echo server for loopback testing.
 	static Error (*start_echo_server_func)(int port);
 	static void (*stop_echo_server_func)();
+	// PEM of the in-process echo server certificate, so a test can pin it.
+	static String (*echo_server_certificate_func)();
 
 	Ref<QUICClient> get_quic() const { return quic; }
 	void _bind_quic(const Ref<QUICClient> &p_quic, Mode p_mode);
