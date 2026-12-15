@@ -79,7 +79,9 @@ runs:
       run: |
         set -euo pipefail
         tar --warning=no-unknown-keyword -xJf "$RUNNER_TEMP/apple-sdks/XROS26.5.sdk.tar.xz" -C "$RUNNER_TEMP"
-        bash .github/nix/apple-toolchain.sh "$RUNNER_TEMP/apple-toolchain" arm64-apple-xros- arm64-apple-xros
+        # platform/visionos passes -mtargetos=xros26.0, which clang refuses next to an xros triple; a plain
+        # Darwin triple takes the OS from it (the objects say platform xros, minos 26.0).
+        bash .github/nix/apple-toolchain.sh "$RUNNER_TEMP/apple-toolchain" arm64-apple-xros- arm64-apple-darwin
         {
           echo "OSXCROSS_VISIONOS=1"
           echo "APPLE_TOOLCHAIN_PATH=$RUNNER_TEMP/apple-toolchain"
