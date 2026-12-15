@@ -39,6 +39,14 @@
       '';
 
       # --- Linux --------------------------------------------------------------------------------------
+      # nixpkgs' clang links compiler-rt's runtimes into its resource dir but not compiler-rt's headers, so
+      # sanitizer/tsan_interface.h (core/templates/rid_owner.h, use_tsan) is missing. Only clang gets them:
+      # GCC ships its own sanitizer headers.
+      clangSanitizers = pkgs.clang.override (old: {
+        extraBuildCommands = (old.extraBuildCommands or "") + ''
+          echo "-isystem ${pkgs.llvmPackages.compiler-rt.dev}/include" >> "$out/nix-support/cc-cflags"
+        '';
+      });
       # GCC is the default compiler; clang, lld and mold serve the use_llvm and linker= jobs. .NET 8 builds
       # the C# glue and assemblies of the Mono jobs.
       linuxShell = pkgs.mkShell {
@@ -46,7 +54,7 @@
           nixScons
           # Wayland's protocol headers are generated at build time; without the scanner the build drops Wayland.
           pkgs.wayland-scanner
-          pkgs.clang
+          clangSanitizers
           pkgs.lld
           pkgs.llvm
           pkgs.mold
