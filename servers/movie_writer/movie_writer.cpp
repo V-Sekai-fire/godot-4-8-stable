@@ -296,8 +296,11 @@ void MovieWriter::_conform_image(Ref<Image> &r_image, bool p_hdr) const {
 		r_image->resize(movie_size.width, movie_size.height, Image::INTERPOLATE_BILINEAR);
 	}
 	if (p_hdr) {
-		// sRGB-encode while still float, as the synchronous path does, then narrow.
-		r_image->linear_to_srgb();
+		// sRGB-encode while still float, as the synchronous path does, then narrow. The
+		// Compatibility renderer's viewport texture is already sRGB-encoded.
+		if (RenderingServer::get_singleton()->get_current_rendering_method() != "gl_compatibility") {
+			r_image->linear_to_srgb();
+		}
 		r_image->convert(Image::FORMAT_RGBA8);
 	}
 }
