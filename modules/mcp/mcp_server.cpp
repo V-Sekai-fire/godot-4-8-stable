@@ -49,6 +49,11 @@ void MCPServer::stop() {
 		}
 	}
 	clients.clear();
+	for (const Request &request : pending.submit(BUFFER_CAPACITY)) {
+		if (request.peer.is_valid()) {
+			request.peer->disconnect_from_host();
+		}
+	}
 	server->stop();
 }
 
@@ -56,7 +61,7 @@ bool MCPServer::is_listening() const {
 	return server->is_listening();
 }
 
-bool MCPServer::_origin_allowed(const String &p_origin) {
+bool MCPServer::origin_allowed(const String &p_origin) {
 	const String origin = p_origin.to_lower();
 	return origin.begins_with("http://localhost") || origin.begins_with("https://localhost") ||
 			origin.begins_with("http://127.0.0.1") || origin.begins_with("https://127.0.0.1") ||
@@ -65,6 +70,17 @@ bool MCPServer::_origin_allowed(const String &p_origin) {
 
 Dictionary MCPServer::route(const String &p_method, const String &p_path, const Dictionary &p_headers, const String &p_body) {
 	Dictionary out;
+
+	// An absent Origin (a command-line client) is always allowed.
+	if (enforce_origin) {
+		const String origin = p_headers.get("origin", "");
+		if (!origin.is_empty() && !origin_allowed(origin)) {
+			out["code"] = 403;
+			out["ctype"] = "text/plain";
+			out["body"] = "forbidden origin";
+			return out;
+		}
+	}
 
 	if (p_method == "OPTIONS") {
 		out["code"] = 204;
@@ -161,6 +177,9 @@ void MCPServer::_write(const Ref<StreamPeerTCP> &p_peer, const Dictionary &p_res
 		case 405:
 			status = "405 Method Not Allowed";
 			break;
+		case 503:
+			status = "503 Service Unavailable";
+			break;
 		default:
 			break;
 	}
@@ -181,7 +200,63 @@ void MCPServer::_write(const Ref<StreamPeerTCP> &p_peer, const Dictionary &p_res
 	p_peer->disconnect_from_host();
 }
 
-void MCPServer::poll() {
+bool MCPServer::parse_request(const Vector<uint8_t> &p_bytes, Request &r_request, bool &r_malformed) {
+	r_malformed = false;
+	const uint8_t *bytes = p_bytes.ptr();
+	const int size = p_bytes.size();
+
+	int split = -1;
+	for (int i = 0; i + 3 < size; i++) {
+		if (bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n') {
+			split = i;
+			break;
+		}
+	}
+	if (split < 0) {
+		return false; // The header block has not fully arrived.
+	}
+
+	const String head = String::utf8((const char *)bytes, split);
+	const Vector<String> lines = head.split("\r\n", false);
+	if (lines.is_empty()) {
+		r_malformed = true;
+		return false;
+	}
+	const Vector<String> request_line = lines[0].split(" ", false);
+	if (request_line.size() < 2) {
+		r_malformed = true;
+		return false;
+	}
+
+	Dictionary headers;
+	for (int i = 1; i < lines.size(); i++) {
+		const int colon = lines[i].find_char(':');
+		if (colon <= 0) {
+			continue;
+		}
+		headers[lines[i].substr(0, colon).strip_edges().to_lower()] = lines[i].substr(colon + 1).strip_edges();
+	}
+
+	// Content-Length counts bytes, so the body is measured and cut in bytes.
+	const int64_t content_length = headers.has("content-length") ? String(headers["content-length"]).to_int() : 0;
+	if (content_length < 0) {
+		r_malformed = true;
+		return false;
+	}
+	const int body_start = split + 4;
+	if ((int64_t)(size - body_start) < content_length) {
+		return false; // The body has not fully arrived.
+	}
+
+	r_request.method = request_line[0];
+	r_request.path = request_line[1];
+	r_request.headers = headers;
+	r_request.body = String::utf8((const char *)bytes + body_start, (int)content_length);
+	return true;
+}
+
+void MCPServer::ingest() {
+	// Parsing is cheap; routing, which runs the commands, waits for poll()'s budget.
 	while (server->is_connection_available()) {
 		Client client;
 		client.peer = server->take_connection();
@@ -211,43 +286,32 @@ void MCPServer::poll() {
 			}
 		}
 
-		// A request is ready once the header block has arrived and the body has
-		// reached the length the header declares.
-		const String text = String::utf8((const char *)client.buffer.ptr(), client.buffer.size());
-		const int split = text.find("\r\n\r\n");
-		if (split < 0) {
-			continue;
-		}
-
-		const String head = text.substr(0, split);
-		const String body_so_far = text.substr(split + 4);
-		const Vector<String> lines = head.split("\r\n", false);
-		if (lines.is_empty()) {
-			clients.erase(element);
-			continue;
-		}
-
-		const Vector<String> request_line = lines[0].split(" ", false);
-		if (request_line.size() < 2) {
-			clients.erase(element);
-			continue;
-		}
-
-		Dictionary headers;
-		for (int i = 1; i < lines.size(); i++) {
-			const int colon = lines[i].find_char(':');
-			if (colon < 0) {
-				continue;
+		Request request;
+		bool malformed = false;
+		if (!parse_request(client.buffer, request, malformed)) {
+			if (malformed) {
+				client.peer->disconnect_from_host();
+				clients.erase(element);
 			}
-			headers[lines[i].substr(0, colon).strip_edges().to_lower()] = lines[i].substr(colon + 1).strip_edges();
-		}
-
-		const int content_length = headers.has("content-length") ? (int)String(headers["content-length"]).to_int() : 0;
-		if (body_so_far.utf8().length() < content_length) {
 			continue;
 		}
-
-		_write(client.peer, route(request_line[0], request_line[1], headers, body_so_far));
+		request.peer = client.peer;
 		clients.erase(element);
+		if (!pending.record(request)) {
+			// The buffer is full: answer now instead of queueing without bound.
+			Dictionary busy;
+			busy["code"] = 503;
+			busy["ctype"] = "text/plain";
+			busy["body"] = "server busy";
+			_write(request.peer, busy);
+		}
+	}
+}
+
+void MCPServer::poll() {
+	ingest();
+	// Constant work: route at most SUBMIT_PER_POLL requests, oldest first.
+	for (const Request &request : pending.submit(SUBMIT_PER_POLL)) {
+		_write(request.peer, route(request.method, request.path, request.headers, request.body));
 	}
 }

@@ -32,6 +32,7 @@
 
 #include "mcp_commands.h"
 #include "mcp_protocol.h"
+#include "mcp_runtime.h"
 #include "mcp_server.h"
 
 #include "core/config/project_settings.h"
@@ -47,9 +48,14 @@ void initialize_mcp_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(MCPCommands);
 		GDREGISTER_INTERNAL_CLASS(MCPProtocol);
 		GDREGISTER_INTERNAL_CLASS(MCPServer);
+		GDREGISTER_INTERNAL_CLASS(MCPRuntime);
 		// The editor plugin listens here; the runtime bridge takes the next port
 		// so a game started from an open editor does not lose the bind.
 		GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "editor/mcp/port", PROPERTY_HINT_RANGE, "1024,65535,1"), MCPServer::DEFAULT_PORT);
+		// The runtime bridge serves a running game; it is off unless asked for.
+		GLOBAL_DEF("network/mcp/runtime_enabled", false);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "network/mcp/runtime_port", PROPERTY_HINT_RANGE, "1024,65535,1"), MCPRuntime::DEFAULT_PORT);
+		MCPRuntime::register_install_callback();
 	}
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
