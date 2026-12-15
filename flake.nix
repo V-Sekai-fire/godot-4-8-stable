@@ -68,6 +68,8 @@
         };
         pyproject = true;
         build-system = [ pkgs.python311.pkgs.setuptools ];
+        # Python 3.14 compresses with compression.zstd; before it, methods.py needs the zstandard module.
+        dependencies = [ pkgs.python311.pkgs.zstandard ];
         doCheck = false;
       };
       linuxLegacyShell = linuxShell.overrideAttrs (old: {
