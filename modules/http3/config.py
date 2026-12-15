@@ -1,5 +1,5 @@
 def can_build(env, platform):
-    return platform != "web"
+    return True
 
 
 def configure(env):
