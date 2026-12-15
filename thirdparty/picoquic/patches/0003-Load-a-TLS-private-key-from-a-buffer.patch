@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Godot <godot@localhost>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Load a TLS private key from a buffer
+
+---
+ picoquic/picoquic_crypto_provider_api.h |  2 +
+ picoquic/picoquic_mbedtls.c             |  3 ++
+ picoquic/tls_api.c                      | 18 +++++++
+ picoquic_mbedtls/ptls_mbedtls.h         |  1 +
+ picoquic_mbedtls/ptls_mbedtls_sign.c    | 72 +++++++++++++++++++++++++
+ 5 files changed, 96 insertions(+)
+
+diff --git a/picoquic/picoquic_crypto_provider_api.h b/picoquic/picoquic_crypto_provider_api.h
+index c813b99..e48cb51 100644
+--- a/picoquic/picoquic_crypto_provider_api.h
++++ b/picoquic/picoquic_crypto_provider_api.h
+@@ -60,6 +60,8 @@ extern "C" {
+         picoquic_get_certs_from_file_t get_certs_from_file_fn,
+         picoquic_get_public_key_from_private_t get_public_key_from_private_fn);
+ 
++    void picoquic_register_private_key_from_buffer_fn(picoquic_set_tls_key_provider_t set_key_fn);
++
+     void picoquic_register_verify_certificate_fn(picoquic_get_certificate_verifier_t certificate_verifier_fn,
+         picoquic_dispose_certificate_verifier_t dispose_certificate_verifier_fn,
+         picoquic_set_tls_root_certificates_t set_tls_root_certificates_fn);
+diff --git a/picoquic/picoquic_mbedtls.c b/picoquic/picoquic_mbedtls.c
+index 0e7991a..976852b 100644
+--- a/picoquic/picoquic_mbedtls.c
++++ b/picoquic/picoquic_mbedtls.c
+@@ -110,6 +110,9 @@ void picoquic_mbedtls_load(int unload)
+             picoquic_mbedtls_get_certs_from_file,
+             NULL);
+ 
++        picoquic_register_private_key_from_buffer_fn(
++            ptls_mbedtls_load_private_key_from_buffer);
++
+         picoquic_register_verify_certificate_fn(
+             picoquic_mbedtls_get_certificate_verifier,
+             ptls_mbedtls_dispose_verify_certificate,
+diff --git a/picoquic/tls_api.c b/picoquic/tls_api.c
+index 1527ecc..cce98a7 100644
+--- a/picoquic/tls_api.c
++++ b/picoquic/tls_api.c
+@@ -148,6 +148,7 @@ ptls_key_exchange_algorithm_t* picoquic_key_exchange_secp256r1[2] = { 0 };
+ ptls_hpke_cipher_suite_t* picoquic_hpke_cipher_suites[PICOQUIC_HPKE_CIPHER_SUITE_NB_MAX + 1] = { 0 };
+ ptls_hpke_kem_t* picoquic_hpke_kems[PICOQUIC_HPKE_KEM_NB_MAX + 1] = { 0 };
+ picoquic_set_private_key_from_file_t picoquic_set_private_key_from_file_fn = NULL;
++picoquic_set_tls_key_provider_t picoquic_set_private_key_from_buffer_fn = NULL;
+ picoquic_dispose_sign_certificate_t picoquic_dispose_sign_certificate_fn = NULL;
+ picoquic_get_certs_from_file_t picoquic_get_certs_from_file_fn = NULL;
+ picoquic_get_public_key_from_private_t picoquic_get_public_key_from_private_fn = NULL;
+@@ -245,6 +246,7 @@ static void picoquic_tls_api_zero(void)
+     memset((void*)picoquic_key_exchanges, 0, sizeof(picoquic_key_exchanges));
+ 
+     picoquic_set_private_key_from_file_fn = NULL;
++    picoquic_set_private_key_from_buffer_fn = NULL;
+     picoquic_dispose_sign_certificate_fn = NULL;
+     picoquic_get_certs_from_file_fn = NULL;
+     picoquic_get_public_key_from_private_fn = NULL;
+@@ -412,6 +414,11 @@ void picoquic_register_tls_key_provider_fn(
+     }
+ }
+ 
++void picoquic_register_private_key_from_buffer_fn(picoquic_set_tls_key_provider_t set_key_fn)
++{
++    picoquic_set_private_key_from_buffer_fn = set_key_fn;
++}
++
+ void picoquic_register_verify_certificate_fn(picoquic_get_certificate_verifier_t certificate_verifier_fn,
+     picoquic_dispose_certificate_verifier_t dispose_certificate_verifier_fn,
+     picoquic_set_tls_root_certificates_t set_tls_root_certificates_fn)
+@@ -829,6 +836,17 @@ int picoquic_set_private_key_from_file(picoquic_quic_t* quic, char const* file_n
+     return set_private_key_from_file(file_name, quic->tls_master_ctx);
+ }
+ 
++int picoquic_set_tls_key(picoquic_quic_t* quic, const uint8_t* data, size_t len)
++{
++    if (picoquic_set_private_key_from_buffer_fn == NULL) {
++        return -1;
++    }
++    if (quic == NULL || quic->tls_master_ctx == NULL) {
++        return -1;
++    }
++    return picoquic_set_private_key_from_buffer_fn(quic->tls_master_ctx, data, len);
++}
++
+ /* Clear certificate objects allocated by the crypto stack for a certificate
+ */
+ void picoquic_dispose_sign_certificate(ptls_context_t* ctx)
+diff --git a/picoquic_mbedtls/ptls_mbedtls.h b/picoquic_mbedtls/ptls_mbedtls.h
+index aed13c0..1150218 100644
+--- a/picoquic_mbedtls/ptls_mbedtls.h
++++ b/picoquic_mbedtls/ptls_mbedtls.h
+@@ -80,6 +80,7 @@ typedef struct st_mbedtls_message_verify_ctx_t {
+ } mbedtls_message_verify_ctx_t;
+ 
+ int ptls_mbedtls_load_private_key(char const* pem_fname, ptls_context_t* ctx);
++int ptls_mbedtls_load_private_key_from_buffer(ptls_context_t* ctx, const uint8_t* data, size_t len);
+ /* Notice that ptls_mbedtls_dispose_sign_certificate frees the certificate
+ * structure, but ptls_mbedtls_sign_certificate does not. */
+ void ptls_mbedtls_dispose_sign_certificate(ptls_sign_certificate_t* _self);
+diff --git a/picoquic_mbedtls/ptls_mbedtls_sign.c b/picoquic_mbedtls/ptls_mbedtls_sign.c
+index a6ffb50..0c0567a 100644
+--- a/picoquic_mbedtls/ptls_mbedtls_sign.c
++++ b/picoquic_mbedtls/ptls_mbedtls_sign.c
+@@ -1071,6 +1071,78 @@ int ptls_mbedtls_load_private_key(char const *pem_fname, ptls_context_t *ctx)
+     return ret;
+ }
+ 
++/* Load a private key from a PEM or DER buffer (no file I/O).
++ * Mirrors ptls_mbedtls_load_private_key but takes (data, len) instead of a file path.
++ */
++int ptls_mbedtls_load_private_key_from_buffer(ptls_context_t *ctx, const uint8_t *data, size_t len)
++{
++    int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
++    mbedtls_pem_context pem = {0};
++    mbedtls_pk_type_t pk_type = 0;
++    size_t key_length = 0;
++    size_t key_index = 0;
++    ptls_mbedtls_sign_certificate_t *signer = (ptls_mbedtls_sign_certificate_t *)malloc(sizeof(ptls_mbedtls_sign_certificate_t));
++
++    if (signer == NULL) {
++        return (PTLS_ERROR_NO_MEMORY);
++    }
++    memset(signer, 0, sizeof(ptls_mbedtls_sign_certificate_t));
++    signer->attributes = psa_key_attributes_init();
++
++    ret = ptls_mbedtls_get_der_key(&pem, &pk_type, (unsigned char *)data, len, NULL, 0, NULL, NULL);
++
++    if (ret == 0) {
++        if (pk_type == MBEDTLS_PK_RSA) {
++            key_length = pem.private_buflen;
++            ptls_mbedtls_set_rsa_key_attributes(signer, pem.private_buf, key_length);
++        } else if (pk_type == MBEDTLS_PK_ECKEY) {
++            ret = ptls_mbedtls_parse_ecdsa_field(pem.private_buf, pem.private_buflen, &key_index, &key_length);
++            if (ret == 0) {
++                ret = ptls_mbedtls_set_ec_key_attributes(signer, key_length);
++            }
++        } else if (pk_type == MBEDTLS_PK_NONE) {
++            size_t oid_index = 0;
++            size_t oid_length = 0;
++
++            psa_set_key_usage_flags(&signer->attributes, PSA_KEY_USAGE_SIGN_HASH);
++            ret = ptls_parse_private_key_field(pem.private_buf, pem.private_buflen, &oid_index, &oid_length, &key_index, &key_length);
++            if (ret == 0) {
++                if (oid_length == sizeof(ptls_mbedtls_oid_ec_key) &&
++                    memcmp(pem.private_buf + oid_index, ptls_mbedtls_oid_ec_key, sizeof(ptls_mbedtls_oid_ec_key)) == 0) {
++                    ret = ptls_mbedtls_parse_ec_private_key(pem.private_buf, pem.private_buflen, &key_index, &key_length);
++                    if (ret == 0) {
++                        ret = ptls_mbedtls_set_ec_key_attributes(signer, key_length);
++                    }
++                } else if (oid_length == sizeof(ptls_mbedtls_oid_rsa_key) &&
++                    memcmp(pem.private_buf + oid_index, ptls_mbedtls_oid_rsa_key, sizeof(ptls_mbedtls_oid_rsa_key)) == 0) {
++                    ptls_mbedtls_set_rsa_key_attributes(signer, pem.private_buf + key_index, key_length);
++                } else {
++                    ret = PTLS_ERROR_NOT_AVAILABLE;
++                }
++            }
++        } else {
++            ret = -1;
++        }
++
++        if (ret == 0) {
++            psa_status_t status = psa_import_key(&signer->attributes, pem.private_buf + key_index, key_length, &signer->key_id);
++            if (status != PSA_SUCCESS) {
++                ret = -1;
++            } else {
++                ret = ptls_mbedtls_set_available_schemes(signer);
++            }
++        }
++        mbedtls_pem_free(&pem);
++    }
++    if (ret == 0) {
++        signer->super.cb = ptls_mbedtls_sign_certificate;
++        ctx->sign_certificate = &signer->super;
++    } else {
++        ptls_mbedtls_dispose_sign_certificate(&signer->super);
++    }
++    return ret;
++}
++
+ /* Handling of certificates.
+ * Certificates in picotls are used both at the client and the server side.
+ * 
