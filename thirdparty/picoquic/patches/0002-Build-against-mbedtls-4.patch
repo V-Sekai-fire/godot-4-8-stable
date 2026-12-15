@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Godot <godot@localhost>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Build against mbedtls 4
+
+---
+ picoquic/picoquic_mbedtls.c          | 3 +--
+ picoquic_mbedtls/ptls_mbedtls.c      | 3 +--
+ picoquic_mbedtls/ptls_mbedtls_sign.c | 7 +++++++
+ 3 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/picoquic/picoquic_mbedtls.c b/picoquic/picoquic_mbedtls.c
+index d04f31b..0e7991a 100644
+--- a/picoquic/picoquic_mbedtls.c
++++ b/picoquic/picoquic_mbedtls.c
+@@ -54,9 +54,8 @@ void picoquic_mbedtls_load(int UNUSED(unload))
+ #include "picoquic_crypto_provider_api.h"
+ #include "picoquic_utils.h"
+ #ifndef ESP_PLATFORM
+-#include "mbedtls/chacha20.h"
++#include "mbedtls/private/chacha20.h"
+ #endif
+-#include "mbedtls/ecdh.h"
+ 
+ #include "picoquic_crypto_provider_api.h"
+ #ifdef MBEDTLS_VERSION_NUMBER
+diff --git a/picoquic_mbedtls/ptls_mbedtls.c b/picoquic_mbedtls/ptls_mbedtls.c
+index 56bc797..ba22915 100644
+--- a/picoquic_mbedtls/ptls_mbedtls.c
++++ b/picoquic_mbedtls/ptls_mbedtls.c
+@@ -34,9 +34,8 @@
+ #include "psa/crypto_struct.h"
+ #include "psa/crypto_values.h"
+ 
+-#include "mbedtls/chacha20.h"
++#include "mbedtls/private/chacha20.h"
+ 
+-#include "mbedtls/ecdh.h"
+ 
+ 
+ /* Init and free functions. Init should be used before starting using
+diff --git a/picoquic_mbedtls/ptls_mbedtls_sign.c b/picoquic_mbedtls/ptls_mbedtls_sign.c
+index a2c8b16..a6ffb50 100644
+--- a/picoquic_mbedtls/ptls_mbedtls_sign.c
++++ b/picoquic_mbedtls/ptls_mbedtls_sign.c
+@@ -39,6 +39,13 @@
+ #include <psa/crypto_values.h>
+ #include "ptls_mbedtls.h"
+ 
++/* mbedtls 4 moved the key-type tag into mbedtls/private/pk_private.h. The file
++   loader moved into tf-psa-crypto/extras/pk_internal.h, which also needs
++   MBEDTLS_ALLOW_PRIVATE_ACCESS and would rename the private_ members this file
++   reads, so the symbol is declared here instead; extras/pk.c defines it. */
++#include <mbedtls/private/pk_private.h>
++int mbedtls_pk_load_file(const char *path, unsigned char **buf, size_t *n);
++
+ static const unsigned char ptls_mbedtls_oid_ec_key[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
+ static const unsigned char ptls_mbedtls_oid_rsa_key[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
+ #if 0

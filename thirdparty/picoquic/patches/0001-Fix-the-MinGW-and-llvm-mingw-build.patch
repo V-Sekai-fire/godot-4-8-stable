@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Godot <godot@localhost>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Fix the MinGW and llvm-mingw build
+
+---
+ picoquic/ech.c         |  6 +++---
+ picoquic/picoquic.h    |  4 ++--
+ picoquic/picosocks.h   | 12 ++++++++----
+ picoquic/sockloop.c    |  5 +++--
+ picoquic/util.c        |  6 +++---
+ picoquic/wincompat.h   | 20 ++++++++++++++++++--
+ picoquic/winsockloop.c |  4 ++--
+ 7 files changed, 39 insertions(+), 18 deletions(-)
+
+diff --git a/picoquic/ech.c b/picoquic/ech.c
+index 336bf0e..b671471 100644
+--- a/picoquic/ech.c
++++ b/picoquic/ech.c
+@@ -29,9 +29,9 @@
+ #endif
+ #include "picoquic_picotls.h"
+ #ifdef _WINDOWS
+-#include <picotls\pembase64.h>
+-#include <picotls\minicrypto.h>
+-#include <picotls\asn1.h>
++#include <picotls/pembase64.h>
++#include <picotls/minicrypto.h>
++#include <picotls/asn1.h>
+ #else
+ #include <picotls/pembase64.h>
+ #include <picotls/minicrypto.h>
+diff --git a/picoquic/picoquic.h b/picoquic/picoquic.h
+index 5559eda..bf11b08 100644
+--- a/picoquic/picoquic.h
++++ b/picoquic/picoquic.h
+@@ -25,8 +25,8 @@
+ #include <stdint.h>
+ #include <stdarg.h>
+ #ifdef _WINDOWS
+-#include <WS2tcpip.h>
+-#include <Ws2def.h>
++#include <ws2tcpip.h>
++#include <ws2def.h>
+ #include <winsock2.h>
+ #else
+ #include <arpa/inet.h>
+diff --git a/picoquic/picosocks.h b/picoquic/picosocks.h
+index 8f3301b..6bb654b 100644
+--- a/picoquic/picosocks.h
++++ b/picoquic/picosocks.h
+@@ -25,11 +25,11 @@
+ #ifdef _WINDOWS
+ /* clang-format off */
+ #define WIN32_LEAN_AND_MEAN
+-#include <Windows.h>
+-#include <Ws2def.h>
+-#include <WinSock2.h>
++#include <windows.h>
++#include <ws2def.h>
++#include <winsock2.h>
+ #include <ws2ipdef.h>
+-#include <Mswsock.h>
++#include <mswsock.h>
+ #include <assert.h>
+ #include <iphlpapi.h>
+ #include <stdint.h>
+@@ -55,6 +55,10 @@
+ #ifndef socklen_t
+ #define socklen_t int
+ #endif
++#ifndef cmsghdr
++/* llvm-mingw does not alias cmsghdr → WSACMSGHDR the way MSVC SDK does */
++typedef WSACMSGHDR cmsghdr;
++#endif
+ /* clang-format on */
+ #else /* Linux, FreeBSD */
+ 
+diff --git a/picoquic/sockloop.c b/picoquic/sockloop.c
+index cd7f938..b7dca2d 100644
+--- a/picoquic/sockloop.c
++++ b/picoquic/sockloop.c
+@@ -41,9 +41,10 @@
+ 
+ #ifdef _WINDOWS
+ #define WIN32_LEAN_AND_MEAN
+-#include <WinSock2.h>
+-#include <Windows.h>
++#include <winsock2.h>
++#include <windows.h>
+ #include <assert.h>
++#include <errno.h>
+ #include <iphlpapi.h>
+ #include <stdint.h>
+ #include <stdio.h>
+diff --git a/picoquic/util.c b/picoquic/util.c
+index b064eec..464f39f 100644
+--- a/picoquic/util.c
++++ b/picoquic/util.c
+@@ -24,9 +24,9 @@
+ /* Simple set of utilities */
+ #ifdef _WINDOWS
+ #define WIN32_LEAN_AND_MEAN
+-#include <Windows.h>
+-#include <WinSock2.h>
+-#include <Ws2def.h>
++#include <windows.h>
++#include <winsock2.h>
++#include <ws2def.h>
+ #else
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+diff --git a/picoquic/wincompat.h b/picoquic/wincompat.h
+index e24e3c3..9b13105 100644
+--- a/picoquic/wincompat.h
++++ b/picoquic/wincompat.h
+@@ -22,9 +22,22 @@
+ #ifndef WINCOMPAT_H
+ #define WINCOMPAT_H
+ 
++/* MinGW's _mingw.h defines __CRT_INLINE which ws2tcpip.h uses for IN6_*
++ * helpers.  On some cross-compile toolchains __CRT_INLINE resolves to
++ * "extern __inline__" (no __gnu_inline__), which in C99+ emits a real
++ * external definition in every TU → multiple-definition link errors.
++ * Include _mingw.h first (burns its include guard so Winsock2.h won't
++ * re-trigger it), then force __CRT_INLINE to use GNU inline semantics
++ * which never emit standalone copies. */
++#ifdef __MINGW32__
++#  include <_mingw.h>
++#  undef __CRT_INLINE
++#  define __CRT_INLINE extern inline __attribute__((__gnu_inline__))
++#endif
++
+ #include <stdint.h>
+ #define ssize_t int
+-#include <Winsock2.h>
++#include <winsock2.h>
+ 
+ #ifndef gettimeofday
+ #define gettimeofday wintimeofday
+@@ -39,10 +52,13 @@
+ extern "C" {
+ #endif
+ 
++    /* MinGW's time.h already defines struct timezone */
++#ifndef __MINGW32__
+     struct timezone {
+         int tz_minuteswest;     /* minutes west of Greenwich */
+         int tz_dsttime;         /* type of DST correction */
+     };
++#endif
+ 
+     int wintimeofday(struct timeval* tv, struct timezone* tz);
+ 
+@@ -52,4 +68,4 @@ extern "C" {
+ 
+ #endif
+ 
+-#endif /* WINCOMPAT_H */
+\ No newline at end of file
++#endif /* WINCOMPAT_H */
+diff --git a/picoquic/winsockloop.c b/picoquic/winsockloop.c
+index aaed67a..f69bb88 100644
+--- a/picoquic/winsockloop.c
++++ b/picoquic/winsockloop.c
+@@ -48,8 +48,8 @@ int picoquic_packet_loop_win(picoquic_quic_t* quic,
+ }
+ #else
+ #define WIN32_LEAN_AND_MEAN
+-#include <WinSock2.h>
+-#include <Windows.h>
++#include <winsock2.h>
++#include <windows.h>
+ #include <assert.h>
+ #include <iphlpapi.h>
+ #include <stdint.h>
