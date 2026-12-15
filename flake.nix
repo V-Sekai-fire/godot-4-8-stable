@@ -326,6 +326,13 @@
         fi
         exec "$swiftc" "''${args[@]}" "''${prebuilt[@]}" -resource-dir "$resources"
       '';
+      # The ObjC++ that includes the generated <module>-Swift.h needs swiftToCxx/_SwiftCxxInteroperability.h,
+      # which Xcode's clang finds beside its resource dir. Only that directory: the rest of a Linux lib/swift
+      # carries Linux CoreFoundation headers. apple-toolchain.sh puts it on the iOS and visionOS clang wrappers.
+      swiftCxxHeaders = pkgs.runCommand "swift-cxx-headers-${pkgs.swift.version}" { } ''
+        mkdir -p "$out"
+        ln -s ${pkgs.swift}/lib/swift/swiftToCxx "$out/swiftToCxx"
+      '';
       llvmApple = pkgs.llvmPackages_21;
       appleShell = pkgs.mkShellNoCC {
         packages = sconsTools ++ [
@@ -345,6 +352,7 @@
           pkgs.gh
         ];
         MOLTENVK_XCFRAMEWORK = "${moltenvk}/MoltenVK.xcframework";
+        SWIFT_CXX_INCLUDE = "${swiftCxxHeaders}";
       };
 
       # --- Pure build: the Linux editor and its unit tests ---------------------------------------------

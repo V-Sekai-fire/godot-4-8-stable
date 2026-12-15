@@ -11,7 +11,9 @@ target=$3
 mkdir -p "$out/usr/bin"
 clang_bin=$(command -v clang)
 for tool in clang clang++; do
-	printf '#!/bin/sh\nexec %s --target=%s "$@"\n' "$(dirname "$clang_bin")/$tool" "$target" > "$out/usr/bin/$prefix$tool"
+	# SWIFT_CXX_INCLUDE (from the apple shell) holds swiftToCxx/, which the generated <module>-Swift.h includes.
+	printf '#!/bin/sh\nexec %s --target=%s %s "$@"\n' "$(dirname "$clang_bin")/$tool" "$target" \
+		"${SWIFT_CXX_INCLUDE:+-isystem $SWIFT_CXX_INCLUDE}" > "$out/usr/bin/$prefix$tool"
 done
 printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v llvm-ar)" > "$out/usr/bin/${prefix}ar"
 printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v llvm-ranlib)" > "$out/usr/bin/${prefix}ranlib"
