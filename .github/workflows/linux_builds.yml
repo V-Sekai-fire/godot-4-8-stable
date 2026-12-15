@@ -124,13 +124,6 @@ jobs:
         with:
           submodules: recursive
 
-      # The toolchain comes from flake.nix; the runner only supplies the Vulkan driver the project tests render with.
-      - name: Setup dependencies
-        if: matrix.proj-test || matrix.proj-export
-        run: |
-          sudo apt-get update
-          sudo apt-get install mesa-vulkan-drivers
-
       - name: Free disk space on runner
         if: matrix.free-space
         run: |

@@ -49,9 +49,41 @@
       });
       # GCC is the default compiler; clang, lld and mold serve the use_llvm and linker= jobs. .NET 8 builds
       # the C# glue and assemblies of the Mono jobs.
+      # Godot loads X11, Wayland, fontconfig, D-Bus, audio, Vulkan and GL at run time (use_sowrap). A binary
+      # built here runs on nixpkgs' glibc and cannot load the runner's copies, so the editor fails to open a
+      # display under xvfb-run. godot-run gives only the Godot process nixpkgs' libraries, with Mesa's software
+      # renderers (lavapipe for Vulkan, llvmpipe for GL); other programs, such as Xvfb, keep the runner's.
+      godotRuntimeLibs = [
+        pkgs.libx11
+        pkgs.libxcursor
+        pkgs.libxinerama
+        pkgs.libxext
+        pkgs.libxrandr
+        pkgs.libxrender
+        pkgs.libxi
+        pkgs.libxkbcommon
+        pkgs.wayland
+        pkgs.libdecor
+        pkgs.fontconfig
+        pkgs.dbus
+        pkgs.alsa-lib
+        pkgs.libpulseaudio
+        pkgs.udev
+        pkgs.libGL
+        pkgs.vulkan-loader
+        pkgs.mesa
+      ];
+      godotRun = pkgs.writeShellScriptBin "godot-run" ''
+        export LD_LIBRARY_PATH="${lib.makeLibraryPath godotRuntimeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export VK_DRIVER_FILES="${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json"
+        export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri"
+        export __EGL_VENDOR_LIBRARY_FILENAMES="${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json"
+        exec "$@"
+      '';
       linuxShell = pkgs.mkShell {
         packages = sconsTools ++ [
           nixScons
+          godotRun
           # Wayland's protocol headers are generated at build time; without the scanner the build drops Wayland.
           pkgs.wayland-scanner
           clangSanitizers
