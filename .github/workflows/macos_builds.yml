@@ -84,14 +84,14 @@ jobs:
         uses: ./.github/actions/godot-build
         with:
           # Silence warning about Metal not being supported in x86_64 builds using `metal=no`.
-          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=x86_64 osxcross_sdk=${{ steps.apple-sdk.outputs.osxcross-sdk }} vulkan=yes vulkan_sdk_path=${{ env.MOLTENVK_XCFRAMEWORK }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=no metal=no
+          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=x86_64 osxcross_sdk=${{ steps.apple-sdk.outputs.osxcross-sdk }} linkflags=${{ env.OSXCROSS_ROOT }}/compiler-rt/libclang_rt.osx.a vulkan=yes vulkan_sdk_path=${{ env.MOLTENVK_XCFRAMEWORK }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=no metal=no
           platform: macos
           target: ${{ matrix.target }}
 
       - name: Compilation (arm64)
         uses: ./.github/actions/godot-build
         with:
-          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=arm64 osxcross_sdk=${{ steps.apple-sdk.outputs.osxcross-sdk }} vulkan=yes vulkan_sdk_path=${{ env.MOLTENVK_XCFRAMEWORK }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=no
+          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=arm64 osxcross_sdk=${{ steps.apple-sdk.outputs.osxcross-sdk }} linkflags=${{ env.OSXCROSS_ROOT }}/compiler-rt/libclang_rt.osx.a vulkan=yes vulkan_sdk_path=${{ env.MOLTENVK_XCFRAMEWORK }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=no
           platform: macos
           target: ${{ matrix.target }}
 
