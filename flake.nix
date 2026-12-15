@@ -1,5 +1,5 @@
 {
-  description = "entities-godot engine, assembled from assembly.txt: the web export template with WebGPU";
+  description = "entities-godot engine on Godot 4.8: the web export template with WebGPU";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -45,7 +45,7 @@
       # The modules every template has, and no others: godot-sandbox; glslang, which the RenderingDevice
       # renderers (WebGPU, Vulkan) reuse to compile shaders at run time; and what the cube sandbox client
       # needs: GDScript, and WebTransportPeer from modules/http3 (on the web the browser's WebTransport,
-      # natively picoquic over the in-tree mbedtls). No FoundationDB: dev/sqlite is not assembled.
+      # natively picoquic over the in-tree mbedtls). No FoundationDB: dev/sqlite is not built here.
       # The Windows editor keeps the default modules, a superset, so it can export to every template.
       clientModules = [
         "modules_enabled_by_default=no"
@@ -73,12 +73,12 @@
       # Store sources are dated 1970, and a template zip cannot hold files before 1980.
       touchSources = "find . -type f -exec touch -d @${toString (self.lastModified or 315532800)} {} +";
       buildInfo = flags: ''
-        echo "assembled tree: ${self.rev or "dirty"}"
+        echo "source tree: ${self.rev or "dirty"}"
         echo "scons flags: ${lib.concatStringsSep " " flags}"
         echo "nixpkgs: ${nixpkgs.rev or "unknown"}"
       '';
 
-      # Native builds: the assembled tree with SCons, the toolchain from nixpkgs. SCons gives the compiler a
+      # Native builds: this tree with SCons, the toolchain from nixpkgs. SCons gives the compiler a
       # clean environment, and the Nix compiler wrapper reads NIX_*.
       mkNative =
         {
@@ -365,7 +365,7 @@
           runHook preInstall
           install -Dm644 bin/godot.web.template_release.double.wasm32.zip "$out/web_release.zip"
           {
-            echo "assembled tree: ${self.rev or "dirty"}"
+            echo "source tree: ${self.rev or "dirty"}"
             echo "emscripten: $(cat "$TMPDIR/emcc-version")"
             echo "scons flags: ${lib.concatStringsSep " " sconsFlags}"
             echo "renderer: WebGPU (emdawnwebgpu ${emdawnwebgpuVersion}); JSPI: yes; threads: yes"
@@ -455,7 +455,7 @@
             runHook preInstall
             install -Dm644 bin/${zip} "$out/${installedName}"
             {
-              echo "assembled tree: ${self.rev or "dirty"}"
+              echo "source tree: ${self.rev or "dirty"}"
               echo "emscripten: $(cat "$TMPDIR/emcc-version")"
               echo "scons flags: ${lib.concatStringsSep " " (webglSconsFlags threads)}"
               echo "renderer: WebGL 2 (Compatibility); threads: ${if threads then "yes" else "no"}"
@@ -465,7 +465,7 @@
           '';
         };
       webglThreadsTemplate = webglTemplateFor true;
-      # A shell for native Linux builds of any entities-godot branch (the assembled tree or a single dev/*
+      # A shell for native Linux builds of any entities-godot branch (this tree or a single dev/*
       # branch checked out elsewhere): `nix develop <this flake> -c godot-scons target=editor`. godot-scons is
       # scons with the Nix compiler wrapper's NIX_* variables passed through (SCons gives the compiler a clean
       # environment) and a shared object cache, so a rebuild of any branch reuses what an earlier one compiled.
