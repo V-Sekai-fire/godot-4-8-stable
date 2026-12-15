@@ -38,5 +38,12 @@ runs:
           export BUILD_NAME="gh"
         fi
 
-        scons platform=${{ inputs.platform }} target=${{ inputs.target }} ${{ inputs.scons-flags }} "cache_path=${{ inputs.scons-cache }}" redirect_build_objects=no
+        # The Nix devshells provide nix-scons: SCons gives the compiler a clean environment, and the Nix
+        # compiler wrappers read their include and library paths from NIX_* variables.
+        scons_cmd=scons
+        if command -v nix-scons >/dev/null 2>&1; then
+          scons_cmd=nix-scons
+        fi
+
+        $scons_cmd platform=${{ inputs.platform }} target=${{ inputs.target }} ${{ inputs.scons-flags }} "cache_path=${{ inputs.scons-cache }}" redirect_build_objects=no
         ls -l bin/
