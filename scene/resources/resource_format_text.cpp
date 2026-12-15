@@ -694,10 +694,6 @@ Error ResourceLoaderText::load() {
 				}
 				//it's assignment
 			} else if (!next_tag.name.is_empty()) {
-				if (type == "PackedScene" && next_tag.name == "node") {
-					res = _parse_node_tag(res, rp);
-				}
-
 				if (has_missing_dependencies || error == ERR_FILE_MISSING_DEPENDENCIES) {
 					error = ERR_FILE_MISSING_DEPENDENCIES;
 					resource = Ref<Resource>(); // Clear resource before returning error
@@ -874,10 +870,9 @@ Error ResourceLoaderText::load() {
 			return error;
 		}
 
-		if (!is_scene) {
-			error = OK;
-			return error;
-		}
+		error = OK;
+
+		return error;
 	}
 
 	//for scene files
