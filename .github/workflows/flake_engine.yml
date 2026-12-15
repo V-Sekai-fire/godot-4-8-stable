@@ -1,0 +1,44 @@
+# Builds this branch's tree from flake.nix as a Linux editor with the doctest suite compiled in, and runs
+# the suite. The editor and the test summary are uploaded as artifacts.
+name: flake engine
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per branch, whatever pull request it is in: a newer push cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      id-token: write # the Determinate Nix action authenticates to FlakeHub with OIDC
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Room for the toolchain and the build
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost && df -h /
+      - uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
+      - name: Build the editor
+        run: nix build -L '.#linux-editor' -o editor && cat editor/build-info.txt
+      - name: Run the unit tests
+        run: nix build -L '.#checks.x86_64-linux.unit-tests' -o unit-tests && cat unit-tests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-editor
+          path: |
+            editor/bin/godot
+            editor/build-info.txt
+            unit-tests
+          if-no-files-found: error
