@@ -3,6 +3,12 @@ on:
   workflow_call:
   workflow_dispatch:
 
+# A literal group name: in a called workflow github.workflow is the caller's name, which would put this
+# run in the caller's own group. Called from runner.yml, it is cancelled with its caller.
+concurrency:
+  group: web-builds|${{ github.ref }}
+  cancel-in-progress: true
+
 # Global Settings
 env:
   SCONS_FLAGS: >-
