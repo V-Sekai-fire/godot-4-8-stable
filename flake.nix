@@ -108,11 +108,15 @@
       };
 
       # --- Windows, cross-built from Linux -------------------------------------------------------------
-      # MinGW GCC with the UCRT runtime, as nixpkgs builds it.
+      # MinGW GCC with the UCRT runtime, as nixpkgs builds it. Its thread model is mcf: libstdc++'s
+      # gthr-default.h includes mcfgthread/gthr.h and links libmcfgthread.
       mingw = pkgs.pkgsCross.mingw-ucrt-x86_64;
       mingwShell = mingw.mkShell {
         nativeBuildInputs = sconsTools ++ [ nixScons ];
-        buildInputs = [ mingw.windows.pthreads ];
+        buildInputs = [
+          mingw.windows.pthreads
+          mingw.windows.mcfgthreads
+        ];
       };
 
       # llvm-mingw, the release the desk uses, patched to run from the store.
