@@ -1,4 +1,4 @@
-﻿/* bcdec.h - v0.97
+/* bcdec.h - v0.97
    provides functions to decompress blocks of BC compressed images
    written by Sergii "iOrange" Kudlai in 2022
 
