@@ -740,6 +740,16 @@ int _wt_client_callback(picoquic_cnx_t *p_cnx,
 		picoquic_call_back_event_t p_event, void *p_callback_ctx, void *p_stream_ctx) {
 	// Let h3zero handle everything first.
 	int ret = h3zero_callback(p_cnx, p_stream_id, p_bytes, p_length, p_event, p_callback_ctx, p_stream_ctx);
+	// A connection that ends before the deferred CONNECT is sent (a pin mismatch, no server answering, a
+	// handshake timeout) raises no event on the CONNECT stream, so the session would stay handshaking for
+	// ever: end it with the connection.
+	if (p_event == picoquic_callback_close || p_event == picoquic_callback_application_close ||
+			p_event == picoquic_callback_stateless_reset) {
+		WTSessionCtx *wctx = static_cast<WTSessionCtx *>(picoquic_get_default_callback_context(p_cnx->quic));
+		if (wctx != nullptr) {
+			wctx->session_state.set(WebTransportPeer::SESSION_CLOSED);
+		}
+	}
 	if (ret != 0) {
 		return ret;
 	}
