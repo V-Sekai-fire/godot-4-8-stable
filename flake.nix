@@ -415,6 +415,10 @@
       '';
       godotHost = pkgs.writeShellScriptBin "godot-host" ''
         libs="''${XDG_CACHE_HOME:-$HOME/.cache}/entities-godot/host-libs"
+        # A system update (a new GPU driver) removes libraries the cache links to; build the cache again then.
+        if [ -d "$libs" ] && [ -n "$(find "$libs" -xtype l -print -quit)" ]; then
+          rm -rf "$libs"
+        fi
         if [ ! -d "$libs" ]; then
           mkdir -p "$libs.tmp"
           for f in /usr/lib64/lib*.so* /usr/lib/x86_64-linux-gnu/lib*.so*; do
