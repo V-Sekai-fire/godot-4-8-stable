@@ -32,7 +32,30 @@
         # SConstruct asks pkg-config about every platform while it reads the build files.
         pkgs.pkg-config
         pkgs.git
+        # Compiler cache: SCons' own cache_path keys on build signatures that a branch switch or a fresh tree
+        # changes, so objects come back from sccache instead.
+        pkgs.sccache
       ];
+      # sccache through Godot's compiler-launcher options, its cache directory passed into SCons' environment.
+      # Every machine (CI, the desks) keys objects the same way: Nix pins the compilers to the same store
+      # paths, and the git working tree's root is stripped from paths, so checkouts at different places hit
+      # each other's objects. Local disk is the first level; when a shared bucket is configured
+      # (SCCACHE_BUCKET, SCCACHE_ENDPOINT and its keys), it is the second, and every object written goes to
+      # both. A remote that cannot be reached never fails a build. The flake's builds talk to their own
+      # sccache server, so its configuration is never another server's.
+      sccacheSetup = ''
+        export SCCACHE_DIR="''${SCCACHE_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/sccache}"
+        export SCCACHE_CACHE_SIZE="''${SCCACHE_CACHE_SIZE:-50G}"
+        export SCCACHE_BASEDIRS_GIT_ROOT=1
+        export SCCACHE_SERVER_PORT="''${SCCACHE_SERVER_PORT:-4227}"
+        export SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=ignore
+        if [ -n "''${SCCACHE_BUCKET:-}" ]; then
+          export SCCACHE_MULTILEVEL_CHAIN="''${SCCACHE_MULTILEVEL_CHAIN:-disk,s3}"
+        fi
+        mkdir -p "$SCCACHE_DIR"
+        sccache --start-server >/dev/null 2>&1 || true
+      '';
+      sccacheArguments = "c_compiler_launcher=sccache cpp_compiler_launcher=sccache";
 
       # SCons gives the compiler a clean environment, and the Nix compiler wrappers read NIX_*, so every
       # lane runs scons through this: `nix-scons platform=... target=...`.
@@ -40,7 +63,8 @@
       # break -O0 dev builds and add GCC warnings that -Werror stops on, and Godot picks its own flags.
       nixScons = pkgs.writeShellScriptBin "nix-scons" ''
         unset NIX_HARDENING_ENABLE
-        exec scons import_env_vars="$(env | grep -o '^NIX_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
+        ${sccacheSetup}
+        exec scons ${sccacheArguments} import_env_vars="$(env | grep -o '^\(NIX\|SCCACHE\)_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
       '';
 
       # --- Linux --------------------------------------------------------------------------------------
@@ -410,8 +434,9 @@
         cache="''${GODOT_SCONS_CACHE:-''${XDG_CACHE_HOME:-$HOME/.cache}/entities-godot/scons}"
         mkdir -p "$cache"
         unset NIX_HARDENING_ENABLE
-        exec scons platform=linuxbsd cache_path="$cache" \
-          import_env_vars="$(env | grep -o '^NIX_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
+        ${sccacheSetup}
+        exec scons platform=linuxbsd cache_path="$cache" ${sccacheArguments} \
+          import_env_vars="$(env | grep -o '^\(NIX\|SCCACHE\)_[A-Za-z0-9_]*' | paste -sd, -)" "$@"
       '';
       godotHost = pkgs.writeShellScriptBin "godot-host" ''
         libs="''${XDG_CACHE_HOME:-$HOME/.cache}/entities-godot/host-libs"
