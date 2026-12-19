@@ -47,10 +47,14 @@
         export SCCACHE_DIR="''${SCCACHE_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/sccache}"
         export SCCACHE_CACHE_SIZE="''${SCCACHE_CACHE_SIZE:-50G}"
         export SCCACHE_BASEDIRS_GIT_ROOT=1
-        export SCCACHE_SERVER_PORT="''${SCCACHE_SERVER_PORT:-4227}"
         export SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=ignore
+        # A server keeps the configuration it started with, so local-only and bucket-backed builds use
+        # different servers: a server started without the bucket is never reused with it.
         if [ -n "''${SCCACHE_BUCKET:-}" ]; then
           export SCCACHE_MULTILEVEL_CHAIN="''${SCCACHE_MULTILEVEL_CHAIN:-disk,s3}"
+          export SCCACHE_SERVER_PORT="''${SCCACHE_SERVER_PORT:-4228}"
+        else
+          export SCCACHE_SERVER_PORT="''${SCCACHE_SERVER_PORT:-4227}"
         fi
         mkdir -p "$SCCACHE_DIR"
         sccache --start-server >/dev/null 2>&1 || true
