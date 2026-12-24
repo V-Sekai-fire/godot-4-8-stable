@@ -522,6 +522,12 @@ Patches:
 - `0002-tuple-include.patch` ([GH-124792](https://github.com/godotengine/godot/pull/124792))
 
 
+## jitter_buffer
+
+- Upstream: V-Sekai speech module (Lean 4 verified jitter buffer)
+- License: MIT
+
+
 ## jolt_physics
 
 - Upstream: https://github.com/jrouwe/JoltPhysics
@@ -631,6 +637,16 @@ Files extracted from upstream source:
 - `arm/`, `intel/`, `loongarch/`, and `powerpc/` folders, except `arm/filter_neon.S` and `.editorconfig` files
 - `scripts/pnglibconf.h.prebuilt` as `pnglibconf.h`
 - `LICENSE`
+
+
+## libsamplerate
+
+- Upstream: https://github.com/libsndfile/libsamplerate
+- Version: 0.2.2
+- License: BSD-2-Clause
+
+Sample rate converter used by the speech module for resampling between
+audio capture rate and Opus codec rate (48 kHz).
 
 
 ## libtheora
@@ -996,6 +1012,18 @@ Patches:
 - `0001-remove-try-catch.patch` ([GH-123123](https://github.com/godotengine/godot/pull/123123))
 
 
+## opus_speech
+
+- Upstream: https://github.com/xiph/opus
+- Version: 1.6.1
+- License: BSD-3-Clause
+
+Opus codec with OSCE (Opus Speech Coding Enhancement), DRED (Deep Redundancy),
+and Deep PLC (Packet Loss Concealment) via DNN. Used by the speech module for
+VoIP encoding/decoding. Named `opus_speech` to avoid conflict with any future
+engine-level Opus integration.
+
+
 ## pcre2
 
 - Upstream: https://github.com/PCRE2Project/pcre2
@@ -1036,6 +1064,16 @@ Files extracted from upstream source:
 - `re-spirv.cpp`
 - `re-spirv.h`
 - `LICENSE`
+
+
+## rnnoise
+
+- Upstream: https://github.com/xiph/rnnoise
+- Version: 0.2
+- License: BSD-3-Clause
+
+Recurrent neural network-based noise suppression. Provides VAD (voice
+activity detection) and real-time noise reduction for the speech module.
 
 
 ## rvo2
