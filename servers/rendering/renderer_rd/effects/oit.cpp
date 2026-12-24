@@ -39,10 +39,6 @@ OITEffect::OITEffect() {
 	Vector<String> defines;
 	defines.push_back("");
 
-	voxelize_shader.initialize(defines);
-	voxelize_shader_version = voxelize_shader.version_create();
-	voxelize_pipeline = RD::get_singleton()->compute_pipeline_create(voxelize_shader.version_get_shader(voxelize_shader_version, 0));
-
 	integrate_shader.initialize(defines);
 	integrate_shader_version = integrate_shader.version_create();
 	integrate_pipeline = RD::get_singleton()->compute_pipeline_create(integrate_shader.version_get_shader(integrate_shader_version, 0));
@@ -81,9 +77,6 @@ OITEffect::~OITEffect() {
 	if (resolve_shader_version.is_valid()) {
 		resolve_shader.version_free(resolve_shader_version);
 	}
-	if (voxelize_shader_version.is_valid()) {
-		voxelize_shader.version_free(voxelize_shader_version);
-	}
 	if (integrate_shader_version.is_valid()) {
 		integrate_shader.version_free(integrate_shader_version);
 	}
@@ -114,7 +107,6 @@ void OITEffect::_free_buffers() {
 	froxel_dims = Vector3i();
 	view_count = 0;
 	extinction_bytes = 0;
-	voxelize_uniform_set = RID();
 	integrate_uniform_set = RID();
 }
 
@@ -206,54 +198,6 @@ void OITEffect::configure(const Vector2i &p_screen_size, int p_slice_count, cons
 void OITEffect::clear_extinction() {
 	ERR_FAIL_COND(!extinction_buffer.is_valid());
 	RD::get_singleton()->buffer_clear(extinction_buffer, 0, extinction_bytes);
-}
-
-void OITEffect::voxelize(RID p_splat_buffer, RID p_splat_count_buffer, RID p_params_buffer, uint32_t p_splat_count) {
-	ERR_FAIL_COND(!extinction_buffer.is_valid());
-	RenderingDevice *rd = RD::get_singleton();
-
-	clear_extinction();
-	if (p_splat_count == 0) {
-		return;
-	}
-
-	Vector<RD::Uniform> uniforms;
-	{
-		RD::Uniform u;
-		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.binding = 0;
-		u.append_id(extinction_buffer);
-		uniforms.push_back(u);
-	}
-	{
-		RD::Uniform u;
-		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-		u.binding = 1;
-		u.append_id(p_params_buffer);
-		uniforms.push_back(u);
-	}
-	{
-		RD::Uniform u;
-		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.binding = 2;
-		u.append_id(p_splat_buffer);
-		uniforms.push_back(u);
-	}
-	{
-		RD::Uniform u;
-		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-		u.binding = 3;
-		u.append_id(p_splat_count_buffer);
-		uniforms.push_back(u);
-	}
-
-	RID uniform_set = _uniform_set(voxelize_uniform_set, uniforms, voxelize_shader.version_get_shader(voxelize_shader_version, 0));
-
-	RD::ComputeListID compute_list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(compute_list, voxelize_pipeline);
-	rd->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
-	rd->compute_list_dispatch(compute_list, (p_splat_count + 63) / 64, 1, 1);
-	rd->compute_list_end();
 }
 
 void OITEffect::integrate(RID p_params_buffer) {

@@ -36,16 +36,11 @@
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/oit_integrate.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/oit_resolve.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/effects/oit_voxelize.glsl.gen.h"
 #include "servers/rendering/rendering_device.h"
 
 namespace RendererRD {
 
 class OITEffect {
-	OitVoxelizeShaderRD voxelize_shader;
-	RID voxelize_shader_version;
-	RID voxelize_pipeline;
-
 	OitIntegrateShaderRD integrate_shader;
 	RID integrate_shader_version;
 	RID integrate_pipeline;
@@ -79,7 +74,6 @@ class OITEffect {
 	RID transmittance_sampler;
 	RID splat_placeholder;
 	RID splat_framebuffer;
-	RID voxelize_uniform_set;
 	RID integrate_uniform_set;
 
 	void _free_buffers();
@@ -89,7 +83,6 @@ class OITEffect {
 public:
 	void configure(const Vector2i &p_screen_size, int p_slice_count, const Vector2i &p_tile_size, uint32_t p_view_count);
 	void clear_extinction();
-	void voxelize(RID p_splat_buffer, RID p_splat_count_buffer, RID p_params_buffer, uint32_t p_splat_count);
 	void integrate(RID p_params_buffer);
 	void configure_accumulation(const Vector2i &p_size, RID p_depth_texture, uint32_t p_view_count, RD::TextureSamples p_samples = RD::TEXTURE_SAMPLES_1);
 	void resolve(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format);

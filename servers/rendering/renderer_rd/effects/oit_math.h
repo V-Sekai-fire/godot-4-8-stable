@@ -33,7 +33,7 @@
 #include <cmath>
 #include <cstdint>
 
-// Mirrors the GLSL oit_depth_to_slice in oit_voxelize.glsl / scene_forward_mobile_inc.glsl.
+// Mirrors the GLSL oit_depth_to_slice in scene_forward_clustered_inc.glsl and scene_forward_mobile_inc.glsl.
 // Kept in C++ so it can be tested without a live RenderingDevice.
 inline float oit_clamp01(float p_v) {
 	return p_v < 0.0f ? 0.0f : (p_v > 1.0f ? 1.0f : p_v);

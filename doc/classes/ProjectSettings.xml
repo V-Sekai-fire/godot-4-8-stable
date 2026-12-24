@@ -3302,7 +3302,7 @@
 			[b]Note:[/b] Due to memory constraints, occlusion culling is not supported by default in Web export templates. It can be enabled by compiling custom Web export templates with [code]module_raycast_enabled=yes[/code].
 		</member>
 		<member name="rendering/oit/auto_range" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], the froxel slices span the translucent geometry actually in view instead of the fixed [member rendering/oit/near_plane] and [member rendering/oit/far_plane]: every frame the range is fitted to the world bounds of the translucent instances seen from the camera, and the slices follow the curve [code]log(z / near) / log(far / near)[/code], so each slice has the same relative thickness. The bounds are merged into at most eight depth intervals and the slices are shared out between them, so a window far behind a head of hair does not coarsen the hair layers; the depths between the intervals get no slices (Raster splat only: the compute splat keeps one range). A narrow range such as a head of hair gets millimetre slices; a wide one such as a planet gets slices that are a fixed fraction of the depth. When no translucent geometry is in front of the camera, the fixed planes are used. The planes and [member rendering/oit/linearization_factor] are used only when this is [code]false[/code] or there is nothing to fit.
+			If [code]true[/code], the froxel slices span the translucent geometry actually in view instead of the fixed [member rendering/oit/near_plane] and [member rendering/oit/far_plane]: every frame the range is fitted to the world bounds of the translucent instances seen from the camera, and the slices follow the curve [code]log(z / near) / log(far / near)[/code], so each slice has the same relative thickness. The bounds are merged into at most eight depth intervals and the slices are shared out between them, so a window far behind a head of hair does not coarsen the hair layers; the depths between the intervals get no slices. A narrow range such as a head of hair gets millimetre slices; a wide one such as a planet gets slices that are a fixed fraction of the depth. When no translucent geometry is in front of the camera, the fixed planes are used. The planes and [member rendering/oit/linearization_factor] are used only when this is [code]false[/code] or there is nothing to fit.
 		</member>
 		<member name="rendering/oit/auto_range_margin" type="float" setter="" getter="" default="0.02">
 			How far, in metres, the fitted range extends beyond the translucent geometry on each side when [member rendering/oit/auto_range] is [code]true[/code]. With multiview the margin is at least the largest eye offset.
@@ -3321,9 +3321,6 @@
 		</member>
 		<member name="rendering/oit/slice_count" type="int" setter="" getter="" default="128">
 			Number of depth slices in the froxel grid, 8 to 512 (values outside are clamped). Each slice costs one 32-bit value per screen tile. The setting holds the number itself, for example [code]512[/code].
-		</member>
-		<member name="rendering/oit/splat_mode" type="int" setter="" getter="" default="0">
-			How transparent surfaces are written into the froxel grid. [b]Raster[/b] draws the transparent list at tile resolution and is the shipping path; [b]Compute[/b] splats one point per surface at a fixed alpha and exists for debugging.
 		</member>
 		<member name="rendering/oit/tile_size" type="Vector2i" setter="" getter="" default="Vector2i(6, 6)">
 			Screen pixels covered by one froxel column, per axis. Larger tiles use less memory and blur the transmittance boundary.

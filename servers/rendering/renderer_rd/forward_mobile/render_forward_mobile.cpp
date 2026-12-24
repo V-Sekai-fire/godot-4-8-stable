@@ -3850,15 +3850,6 @@ RenderForwardMobile::~RenderForwardMobile() {
 		memdelete_arr(scene_state.lightmap_captures);
 	}
 
-	if (oit_params_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(oit_params_buffer);
-	}
-	if (oit_splat_count_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(oit_splat_count_buffer);
-	}
-	if (oit_splat_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(oit_splat_buffer);
-	}
 	if (oit_scene_params_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(oit_scene_params_buffer);
 	}
@@ -3885,12 +3876,7 @@ void RenderForwardMobile::_oit_prepass(RenderDataRD *p_render_data, const SceneS
 	int slice_count = int(GLOBAL_GET("rendering/oit/slice_count"));
 	slice_count = CLAMP(slice_count, 8, 512); // the integrate pass holds up to 512 slices a column
 	Vector2i tile_size = GLOBAL_GET("rendering/oit/tile_size");
-	int splat_mode = int(GLOBAL_GET("rendering/oit/splat_mode"));
 	uint32_t view_count = p_render_data->scene_data->view_count;
-	if (splat_mode != 0 && view_count > 1) {
-		WARN_PRINT_ONCE("OIT compute splat is single-view; using the raster splat for multiview.");
-		splat_mode = 0;
-	}
 
 	if (oit_effect == nullptr) {
 		oit_effect = memnew(RendererRD::OITEffect);
@@ -3936,8 +3922,8 @@ void RenderForwardMobile::_oit_prepass(RenderDataRD *p_render_data, const SceneS
 			interval_set.add(s_lo - MAX(margin, s_lo * 2.0e-6f), s_hi + MAX(margin, s_hi * 2.0e-6f));
 		}
 		oit_auto_range(lo, hi, margin, oit_near, oit_far, oit_k);
-		// Slices go to the depths that hold translucent geometry; the compute splat keeps the single range. The intervals carry the margin already.
-		if (splat_mode == 0 && interval_set.count > 1) {
+		// Slices go to the depths that hold translucent geometry. The intervals carry the margin already.
+		if (interval_set.count > 1) {
 			int n = oit_interval_ranges(interval_set, slice_count, 0.0f, sp.ranges);
 			sp.range_info[0] = uint32_t(n);
 		}
@@ -3958,11 +3944,7 @@ void RenderForwardMobile::_oit_prepass(RenderDataRD *p_render_data, const SceneS
 	RENDER_TIMESTAMP("Render OIT Splat");
 	RD::get_singleton()->draw_command_begin_label("Render OIT Splat");
 
-	if (splat_mode == 0) {
-		_oit_splat_raster(p_render_data, p_base_specialization, p_radiance_texture, p_samplers, p_reverse_cull, p_is_multiview);
-	} else {
-		_oit_splat_compute(p_render_data, sp.slice_curve, dims);
-	}
+	_oit_splat_raster(p_render_data, p_base_specialization, p_radiance_texture, p_samplers, p_reverse_cull, p_is_multiview);
 
 	struct IntegrateParams {
 		uint32_t froxel_dims[4];
@@ -3990,78 +3972,6 @@ void RenderForwardMobile::_oit_splat_raster(RenderDataRD *p_render_data, const S
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, p_is_multiview, p_radiance_texture, p_samplers, true);
 	RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), p_reverse_cull, PASS_MODE_OIT_SPLAT, rp_uniform_set, p_base_specialization, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
 	_render_list_with_draw_list(&render_list_params, oit_effect->get_splat_framebuffer());
-}
-
-void RenderForwardMobile::_oit_splat_compute(RenderDataRD *p_render_data, const float *p_slice_curve, const Vector3i &p_dims) {
-	struct OITParams {
-		float view_matrix[16];
-		float projection_matrix[16];
-		float slice_curve[4];
-		uint32_t froxel_dims[4];
-	};
-	OITParams params;
-	Projection view = p_render_data->scene_data->cam_transform.affine_inverse();
-	Projection projection = p_render_data->scene_data->get_cam_projection();
-	for (int i = 0; i < 4; i++) {
-		for (int j = 0; j < 4; j++) {
-			params.view_matrix[i * 4 + j] = view.columns[i][j];
-			params.projection_matrix[i * 4 + j] = projection.columns[i][j];
-		}
-	}
-	for (int i = 0; i < 4; i++) {
-		params.slice_curve[i] = p_slice_curve[i];
-	}
-	params.froxel_dims[0] = p_dims.x;
-	params.froxel_dims[1] = p_dims.y;
-	params.froxel_dims[2] = p_dims.z;
-	params.froxel_dims[3] = 0;
-
-	if (!oit_params_buffer.is_valid()) {
-		oit_params_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(OITParams));
-	}
-	RD::get_singleton()->buffer_update(oit_params_buffer, 0, sizeof(OITParams), &params);
-
-	// One splat per transparent surface at its AABB center; the raster mode reads the real alpha.
-	Vector<float> splat_scratch;
-	uint32_t splat_count = 0;
-	{
-		const RenderList &rl = render_list[RENDER_LIST_ALPHA];
-		int element_count = rl.elements.size();
-		splat_scratch.resize(element_count * 4);
-		float *w = splat_scratch.ptrw();
-		for (int i = 0; i < element_count; i++) {
-			const GeometryInstanceSurfaceDataCache *surf = rl.elements[i];
-			if (!surf || !surf->owner) {
-				continue;
-			}
-			Vector3 center = surf->owner->transformed_aabb.get_center();
-			w[splat_count * 4 + 0] = float(center.x);
-			w[splat_count * 4 + 1] = float(center.y);
-			w[splat_count * 4 + 2] = float(center.z);
-			w[splat_count * 4 + 3] = 0.5f;
-			splat_count++;
-		}
-	}
-
-	uint32_t splat_count_data[4] = { splat_count, 0, 0, 0 };
-	if (!oit_splat_count_buffer.is_valid()) {
-		oit_splat_count_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(splat_count_data));
-	}
-	RD::get_singleton()->buffer_update(oit_splat_count_buffer, 0, sizeof(splat_count_data), splat_count_data);
-
-	uint32_t required_bytes = MAX((uint32_t)16, splat_count * (uint32_t)16);
-	if (!oit_splat_buffer.is_valid() || required_bytes > oit_splat_buffer_capacity) {
-		if (oit_splat_buffer.is_valid()) {
-			RD::get_singleton()->free_rid(oit_splat_buffer);
-		}
-		oit_splat_buffer_capacity = MAX(required_bytes, oit_splat_buffer_capacity * 2);
-		oit_splat_buffer = RD::get_singleton()->storage_buffer_create(oit_splat_buffer_capacity);
-	}
-	if (splat_count > 0) {
-		RD::get_singleton()->buffer_update(oit_splat_buffer, 0, splat_count * 16, splat_scratch.ptr());
-	}
-
-	oit_effect->voxelize(oit_splat_buffer, oit_splat_count_buffer, oit_params_buffer, splat_count);
 }
 
 // Moves the surfaces the weighted resolve can composite, BLEND_MODE_MIX without premultiplied alpha,
