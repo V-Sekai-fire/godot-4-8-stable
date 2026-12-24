@@ -3144,20 +3144,29 @@ void fragment_shader(in SceneData scene_data) {
 //nothing happens, so a tree-ssa optimizer will result in no fragment shader :)
 #else
 
-	// The splat pass writes one sample per tile, at the tile centre. Look up exactly there: read the transmittance at the tile centre and give it this surface's depth at that point (this pixel's depth carried along the surface slope), so a sloped surface meets its own splat in the same slice and shades neither itself nor its neighbours.
-	vec2 oit_tile_uv = (floor(screen_uv * vec2(oit_params.froxel_dims.xy)) + 0.5) / vec2(oit_params.froxel_dims.xy);
-	vec2 oit_d_px = (oit_tile_uv - screen_uv) / vec2(dFdx(screen_uv.x), dFdy(screen_uv.y));
-	// 1 / z is linear across a flat triangle, z is not: carry the inverse depth to the tile centre (exact for a plane), then step a hair toward the camera so rounding never lands the lookup in this surface's own slice (which would shade it by its own extinction).
+	// The splat pass writes one sample per tile, at the tile centre, and the transmittance grid holds one value per tile and slice. Reading only this pixel's own tile gives every pixel of a tile the same answer, and the tile grid shows wherever neighbouring tiles differ (dense hair cards). So read the four tiles around this pixel and blend them by its place between their centres. Each tile is asked at this surface's depth at that tile's centre (this pixel's depth carried along the surface slope), so a sloped surface meets its own splat in the same slice there and shades neither itself nor its neighbours.
+	vec2 oit_dims = max(vec2(oit_params.froxel_dims.xy), vec2(1.0));
+	vec2 oit_tile_pos = screen_uv * oit_dims - 0.5;
+	vec2 oit_tile_base = floor(oit_tile_pos);
+	vec2 oit_tile_frac = oit_tile_pos - oit_tile_base;
+	// 1 / z is linear across a flat triangle, z is not: carry the inverse depth to each tile centre (exact for a plane), then step a hair toward the camera so rounding never lands the lookup in this surface's own slice (which would shade it by its own extinction).
 	float oit_inv_z = 1.0 / max(-vertex.z, 0.0001);
-	float oit_inv_c = oit_inv_z + dFdx(oit_inv_z) * oit_d_px.x + dFdy(oit_inv_z) * oit_d_px.y;
-	float oit_lookup_z = oit_inv_c > 0.0 ? 1.0 / oit_inv_c : -vertex.z;
-	oit_lookup_z = max(oit_lookup_z * (1.0 - 4.0e-5), 0.0001);
+	vec2 oit_inv_z_slope = vec2(dFdx(oit_inv_z), dFdy(oit_inv_z)) / vec2(dFdx(screen_uv.x), dFdy(screen_uv.y));
+	float oit_front = 0.0;
+	for (int oit_corner = 0; oit_corner < 4; oit_corner++) {
+		vec2 oit_corner_offset = vec2(float(oit_corner & 1), float(oit_corner >> 1));
+		vec2 oit_tile_uv = (clamp(oit_tile_base + oit_corner_offset, vec2(0.0), oit_dims - 1.0) + 0.5) / oit_dims;
+		float oit_inv_c = oit_inv_z + dot(oit_inv_z_slope, oit_tile_uv - screen_uv);
+		float oit_lookup_z = oit_inv_c > 0.0 ? 1.0 / oit_inv_c : -vertex.z;
+		oit_lookup_z = max(oit_lookup_z * (1.0 - 4.0e-5), 0.0001);
+		vec2 oit_corner_weight = mix(1.0 - oit_tile_frac, oit_tile_frac, oit_corner_offset);
+		oit_front += oit_corner_weight.x * oit_corner_weight.y * oit_transmittance_in_front(oit_tile_uv, uint(ViewIndex), oit_lookup_z);
+	}
 #ifdef MODE_OIT_ACCUMULATE
-	float oit_front = oit_transmittance_in_front(oit_tile_uv, uint(ViewIndex), oit_lookup_z);
 	// The weights are stored in half floats: behind three opaque-alpha layers alpha * transmittance falls under the smallest half float, the sum reads 0 and the resolve writes black. A floor keeps them representable; the resolve divides a shared floor out, and a layer that deep adds under 0.1% either way.
 	oit_front = max(oit_front, 1.0e-3);
 #else
-	alpha = oit_apply(oit_tile_uv, uint(ViewIndex), oit_lookup_z, alpha);
+	alpha = alpha * oit_front;
 #endif // MODE_OIT_ACCUMULATE
 
 	// multiply by albedo
