@@ -18,6 +18,7 @@ Branch `dev/order-independent-transparency` (written at c0b8563f42). OIT now wor
 ## Known limits
 - A loose `custom_aabb` widens its own interval and merges nearby layers (28/255 in the test).
 - Layer edges can be off by about one pixel (the lookup is per 6 px tile).
+- Dense hair shows the tile grid: each pixel reads the transmittance of its own tile only, so where neighbouring tiles differ (many steep cards of mixed colour, as at a crown) blocks of the tile size appear. `oit_dense_hair.gd -- --tilt=72` reads a tile-edge ratio of 1.61 at the default 6 px tile (1.63 at 3 px, 1.57 at 2 px, 0.99 at 1 px; 512 slices and MSAA do not change it). Only `tile_size` 1 removes it, at about 2.1 GB and 16 to 21 ms at 1836x1140.
 - Hair stack at 1e6 and above: 68 of 15096 pixels (0.45%) over 8/255.
 - GPU cost: on 60 full-screen layers at 1080p (Forward+, Apple GPU) 12.7 ms with one range vs 16.4 to 17.6 ms with three intervals. Not measured on Mobile.
 - Untested: PCVR / multiview on a headset.
