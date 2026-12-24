@@ -170,7 +170,7 @@ void OITEffect::configure(const Vector2i &p_screen_size, int p_slice_count, cons
 	transmittance_fmt.array_layers = 1;
 	transmittance_fmt.mipmaps = 1;
 	transmittance_fmt.texture_type = RD::TEXTURE_TYPE_3D;
-	transmittance_fmt.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+	transmittance_fmt.format = RD::DATA_FORMAT_R16_SFLOAT; // Integrated extinction (optical depth), one channel.
 	transmittance_fmt.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	transmittance_buffer = rd->texture_create(transmittance_fmt, RD::TextureView());
 

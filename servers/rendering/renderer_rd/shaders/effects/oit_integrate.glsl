@@ -12,7 +12,7 @@ layout(set = 0, binding = 0, std430) restrict readonly buffer Extinction {
 	uint data[];
 }
 extinction;
-layout(rgba8, set = 0, binding = 1) uniform restrict writeonly image3D integrated_buffer;
+layout(r16f, set = 0, binding = 1) uniform restrict writeonly image3D integrated_buffer;
 
 layout(set = 0, binding = 2, std140) uniform Params {
 	uvec4 froxel_dims;
@@ -64,8 +64,8 @@ void main() {
 	for (uint i = 0u; i < 4u; i++) {
 		if (i < per_thread && first + i < slice_count) {
 			running += vals[i];
-			float transmittance = exp(-running);
-			imageStore(integrated_buffer, ivec3(xy, int(first + i)), vec4(transmittance));
+			// The optical depth through the end of this slice. Filtering it and taking exp(-x) afterwards averages optical depth, which is what lies between two columns; averaging transmittance would not be.
+			imageStore(integrated_buffer, ivec3(xy, int(first + i)), vec4(running));
 		}
 	}
 }

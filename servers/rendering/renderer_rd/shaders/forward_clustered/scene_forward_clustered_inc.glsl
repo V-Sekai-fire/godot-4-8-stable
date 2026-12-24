@@ -547,11 +547,12 @@ float oit_slice_uv(float view_z) {
 	return log(1.0 + k * linear_z) / log(1.0 + k);
 }
 
-float oit_slice_pos(float view_z) {
+// The slice position of a depth (x), and the first slice of the depth interval it falls in (y).
+vec2 oit_slice_pos_and_start(float view_z) {
 	float slices = oit_params.slice_curve.w;
 	uint n = oit_params.range_info.x;
 	if (n <= 1u) {
-		return oit_slice_uv(view_z) * slices;
+		return vec2(oit_slice_uv(view_z) * slices, 0.0);
 	}
 	// Unrolled with constant indices: a dynamic index into the uniform array cost 30% of the frame on a scene of 60 full-screen layers.
 	vec4 r = oit_params.ranges[0];
@@ -586,7 +587,11 @@ float oit_slice_pos(float view_z) {
 	}
 	float k = max(r.z, 0.001);
 	float linear_z = clamp((view_z - r.x) / max(r.y - r.x, 0.001), 0.0, 1.0);
-	return r.w + log(1.0 + k * linear_z) / log(1.0 + k) * (slice_end - r.w);
+	return vec2(r.w + log(1.0 + k * linear_z) / log(1.0 + k) * (slice_end - r.w), r.w);
+}
+
+float oit_slice_pos(float view_z) {
+	return oit_slice_pos_and_start(view_z).x;
 }
 
 uint oit_depth_to_slice(float view_z) {
@@ -600,28 +605,37 @@ void oit_splat(vec2 frag_coord, uint view, float view_z, float alpha) {
 	if (oit_params.froxel_dims.w == 0u || view_z <= 0.0 || alpha <= 0.0) {
 		return;
 	}
-	uvec3 froxel = uvec3(uvec2(frag_coord), oit_depth_to_slice(view_z));
-	froxel = min(froxel, oit_params.froxel_dims.xyz - uvec3(1u));
-	froxel.x += view * oit_params.froxel_dims.x;
-	uint index = (froxel.x * oit_params.froxel_dims.y + froxel.y) * oit_params.froxel_dims.z + froxel.z;
+	// Linear splat: the event is shared between the slice it falls in and the next by its place within the slice, so a surface whose depth changes does not step from slice to slice.
+	float slice_pos = clamp(oit_slice_pos(view_z), 0.0, oit_params.slice_curve.w - 0.001);
+	uint slice = min(uint(slice_pos), oit_params.froxel_dims.z - 1u);
+	uint next_slice = min(slice + 1u, oit_params.froxel_dims.z - 1u);
+	float next_share = slice_pos - float(slice);
+	uvec2 column = min(uvec2(frag_coord), oit_params.froxel_dims.xy - uvec2(1u));
+	column.x += view * oit_params.froxel_dims.x;
+	uint index = (column.x * oit_params.froxel_dims.y + column.y) * oit_params.froxel_dims.z;
 	float ext = -log(1.0 - clamp(alpha, 0.0, 0.999));
-	atomicAdd(oit_extinction.data[index], uint(clamp(ext * 65536.0, 0.0, 4.29e9)));
+	atomicAdd(oit_extinction.data[index + slice], uint(clamp(ext * (1.0 - next_share) * 65536.0, 0.0, 4.29e9)));
+	atomicAdd(oit_extinction.data[index + next_slice], uint(clamp(ext * next_share * 65536.0, 0.0, 4.29e9)));
 }
 
-// Transmittance through every slice in front of this fragment's own slice.
+// Transmittance in front of this fragment: one linearly filtered read of the integrated extinction at the fragment's own place, two slices toward the camera so the surface's own splat is not read, never before the start of the fragment's own depth interval.
 float oit_transmittance_in_front(vec2 screen_uv, uint view, float view_z) {
 	if (oit_params.froxel_dims.w == 0u || view_z <= 0.0) {
 		return 1.0;
 	}
-	uint slice = oit_depth_to_slice(view_z);
-	if (slice == 0u) {
+	float slices = oit_params.slice_curve.w;
+	vec2 pos_and_start = oit_slice_pos_and_start(view_z);
+	float pos = clamp(pos_and_start.x, 0.0, slices) - 2.0;
+	pos = max(pos, pos_and_start.y);
+	if (pos <= 0.0) {
 		return 1.0;
 	}
-	float slice_uv = (float(slice) - 0.5) / oit_params.slice_curve.w;
+	// The texel of slice k holds the extinction through the end of slice k, so position p reads at (p - 0.5) / slices; before the end of the first slice it grows from nothing.
+	float slice_uv = (max(pos, 1.0) - 0.5) / slices;
 	// Clamped to the half-texel so bilinear filtering never reads the neighboring view's column.
 	float half_column = 0.5 / float(oit_params.froxel_dims.x);
 	float u = (clamp(screen_uv.x, half_column, 1.0 - half_column) + float(view)) / float(oit_params.froxel_dims.w);
-	return texture(oit_transmittance, vec3(u, screen_uv.y, slice_uv)).r;
+	return exp(-texture(oit_transmittance, vec3(u, screen_uv.y, slice_uv)).r * min(pos, 1.0));
 }
 
 float oit_apply(vec2 screen_uv, uint view, float view_z, float alpha) {
