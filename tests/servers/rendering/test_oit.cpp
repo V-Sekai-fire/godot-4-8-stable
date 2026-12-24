@@ -49,7 +49,7 @@ TEST_CASE("[OIT] Project settings register the AVBOIT surface") {
 	CHECK(ps->has_setting("rendering/oit/enabled"));
 	CHECK(ps->has_setting("rendering/oit/slice_count"));
 	CHECK(ps->has_setting("rendering/oit/tile_size"));
-	CHECK(ps->has_setting("rendering/oit/splat_mode"));
+	CHECK_FALSE(ps->has_setting("rendering/oit/splat_mode"));
 	CHECK(ps->has_setting("rendering/oit/near_plane"));
 	CHECK(ps->has_setting("rendering/oit/far_plane"));
 	CHECK(ps->has_setting("rendering/oit/linearization_factor"));

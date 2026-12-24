@@ -66,15 +66,10 @@ private:
 
 	RendererRD::OITEffect *oit_effect = nullptr;
 	bool oit_frame_active = false;
-	RID oit_params_buffer;
-	RID oit_splat_count_buffer;
-	RID oit_splat_buffer;
-	uint32_t oit_splat_buffer_capacity = 0;
 	RID oit_scene_params_buffer;
 	RID oit_integrate_params_buffer;
 	void _oit_prepass(RenderDataRD *p_render_data, const SceneShaderForwardMobile::ShaderSpecialization &p_base_specialization, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, bool p_is_multiview);
 	void _oit_splat_raster(RenderDataRD *p_render_data, const SceneShaderForwardMobile::ShaderSpecialization &p_base_specialization, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, bool p_is_multiview);
-	void _oit_splat_compute(RenderDataRD *p_render_data, const float *p_slice_curve, const Vector3i &p_dims);
 
 	/* Scene Shader */
 

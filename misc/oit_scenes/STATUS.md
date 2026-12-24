@@ -6,6 +6,7 @@ Branch `dev/order-independent-transparency` (written at c0b8563f42). OIT now wor
 - Froxel slices (up to 512) follow the translucent geometry in view, with log-depth slices.
 - The translucent bounds are merged into up to 8 depth intervals and the slices are shared between them, so a far window does not coarsen hair layers.
 - The lookup uses the tile centre with slope-extrapolated depth.
+- The splat is rasterised; there is no compute splat.
 
 ## Measured (`misc/oit_scenes/oit_defects.gd`, `oit_layers.gd`, OIT_SCALE 1 to 1e9, both renderers)
 - Alpha-clipped crossing circles: pass (0.5/255).
@@ -15,7 +16,6 @@ Branch `dev/order-independent-transparency` (written at c0b8563f42). OIT now wor
 - `oit_cross` 0.0046, `oit_layers` 0 wrong at every scale, 33 doctests pass.
 
 ## Known limits
-- Compute splat mode (`rendering/oit/splat_mode=1`) is wrong everywhere (28/255 on clipped edges). It keeps a single range.
 - A loose `custom_aabb` widens its own interval and merges nearby layers (28/255 in the test).
 - Layer edges can be off by about one pixel (the lookup is per 6 px tile).
 - Hair stack at 1e6 and above: 68 of 15096 pixels (0.45%) over 8/255.
