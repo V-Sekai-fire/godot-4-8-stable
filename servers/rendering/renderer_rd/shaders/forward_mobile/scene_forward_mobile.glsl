@@ -2392,7 +2392,12 @@ void main() {
 	// 1 / z is linear across a flat triangle, z is not: carry the inverse depth to each tile centre (exact for a plane), then step a hair toward the camera so rounding never lands the lookup in this surface's own slice (which would shade it by its own extinction).
 	float oit_inv_z = 1.0 / max(-vertex.z, 0.0001);
 	vec2 oit_inv_z_slope = vec2(dFdx(oit_inv_z), dFdy(oit_inv_z)) / vec2(dFdx(screen_uv.x), dFdy(screen_uv.y));
+	float oit_pixel_z = max(-vertex.z, 0.0001);
+	float oit_slices = oit_params.slice_curve.w;
 	float oit_front = 0.0;
+	float oit_weight_sum = 0.0;
+	float oit_own_front = 1.0;
+	float oit_own_weight = -1.0;
 	for (int oit_corner = 0; oit_corner < 4; oit_corner++) {
 		vec2 oit_corner_offset = vec2(float(oit_corner & 1), float(oit_corner >> 1));
 		vec2 oit_tile_uv = (clamp(oit_tile_base + oit_corner_offset, vec2(0.0), oit_dims - 1.0) + 0.5) / oit_dims;
@@ -2400,8 +2405,30 @@ void main() {
 		float oit_lookup_z = oit_inv_c > 0.0 ? 1.0 / oit_inv_c : -vertex.z;
 		oit_lookup_z = max(oit_lookup_z * (1.0 - 4.0e-5), 0.0001);
 		vec2 oit_corner_weight = mix(1.0 - oit_tile_frac, oit_tile_frac, oit_corner_offset);
-		oit_front += oit_corner_weight.x * oit_corner_weight.y * oit_transmittance_in_front(oit_tile_uv, uint(ViewIndex), oit_lookup_z);
+		float oit_position_weight = oit_corner_weight.x * oit_corner_weight.y;
+		// A tile agrees with this pixel when nothing else lies in the depths this surface passes through on its way from the pixel to that tile's centre: anything there is in front of the surface at one of the two places and behind it at the other, so that tile's answer has the wrong order for this pixel. The weight falls with how much light whatever lies there, in front of and behind the surface's own slice, takes.
+		float oit_reach = abs(oit_lookup_z - oit_pixel_z);
+		float oit_slice = floor(clamp(oit_slice_pos(oit_lookup_z), 0.0, oit_slices - 1.0));
+		float oit_slice_near = floor(clamp(oit_slice_pos(max(oit_lookup_z - oit_reach, 0.0001)), 0.0, oit_slices - 1.0));
+		float oit_slice_far = floor(clamp(oit_slice_pos(oit_lookup_z + oit_reach), 0.0, oit_slices - 1.0));
+		float oit_tile_front = oit_transmittance_before_slice(oit_tile_uv, uint(ViewIndex), oit_slice);
+		float oit_agreement = 1.0;
+		if (oit_slice_near < oit_slice) {
+			oit_agreement *= clamp(oit_tile_front / max(oit_transmittance_before_slice(oit_tile_uv, uint(ViewIndex), oit_slice_near), 1.0e-4), 0.0, 1.0);
+		}
+		if (oit_slice_far > oit_slice) {
+			oit_agreement *= clamp(oit_transmittance_before_slice(oit_tile_uv, uint(ViewIndex), oit_slice_far + 1.0) / max(oit_transmittance_before_slice(oit_tile_uv, uint(ViewIndex), oit_slice + 1.0), 1.0e-4), 0.0, 1.0);
+		}
+		float oit_tile_weight = oit_position_weight * pow(oit_agreement, 2.0);
+		oit_front += oit_tile_weight * oit_tile_front;
+		oit_weight_sum += oit_tile_weight;
+		if (oit_position_weight > oit_own_weight) {
+			oit_own_weight = oit_position_weight;
+			oit_own_front = oit_tile_front;
+		}
 	}
+	// With every tile rejected, the pixel's own tile answers alone.
+	oit_front = oit_weight_sum > 1.0e-4 ? oit_front / oit_weight_sum : oit_own_front;
 #ifdef MODE_OIT_ACCUMULATE
 	// The weights are stored in half floats: behind three opaque-alpha layers alpha * transmittance falls under the smallest half float, the sum reads 0 and the resolve writes black. A floor keeps them representable; the resolve divides a shared floor out, and a layer that deep adds under 0.1% either way.
 	oit_front = max(oit_front, 1.0e-3);

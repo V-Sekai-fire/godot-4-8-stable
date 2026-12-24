@@ -624,6 +624,17 @@ float oit_transmittance_in_front(vec2 screen_uv, uint view, float view_z) {
 	return texture(oit_transmittance, vec3(u, screen_uv.y, slice_uv)).r;
 }
 
+// Transmittance through every slice in front of the given slice of a column (the slice is a whole number).
+float oit_transmittance_before_slice(vec2 screen_uv, uint view, float slice) {
+	if (oit_params.froxel_dims.w == 0u || slice < 0.5) {
+		return 1.0;
+	}
+	float slice_uv = (min(slice, oit_params.slice_curve.w) - 0.5) / oit_params.slice_curve.w;
+	float half_column = 0.5 / float(oit_params.froxel_dims.x);
+	float u = (clamp(screen_uv.x, half_column, 1.0 - half_column) + float(view)) / float(oit_params.froxel_dims.w);
+	return texture(oit_transmittance, vec3(u, screen_uv.y, slice_uv)).r;
+}
+
 float oit_apply(vec2 screen_uv, uint view, float view_z, float alpha) {
 	return alpha * oit_transmittance_in_front(screen_uv, view, view_z);
 }
