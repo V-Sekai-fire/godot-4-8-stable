@@ -27,3 +27,21 @@ Branch `dev/order-independent-transparency` (written at c0b8563f42). OIT now wor
 - Lean spec for the intervals.
 - Per-column range.
 - Test in a real scene (Kimono x-ray in the Charuco Viewer).
+
+## Against the source
+The source is the SIGGRAPH 2025 course deck on voxel-based order-independent transparency (Activision). Compared so far: the splat and the lookup only.
+- Follows it: transparent surfaces are splatted as extinction into a lower-resolution froxel grid with logarithmic depth slices, integrated front to back, and the transparent pass reads the transmittance in front of each fragment.
+- Departs, splat: the deck splits each event between slice Z and Z + 1 by its slice fraction ("linear splatting"); this branch writes the whole event into one slice.
+- Departs, lookup: the deck samples with hardware linear filtering and a bias of two slices toward the camera; this branch reads the fragment's own tile at its centre, at the fragment's depth carried there along the surface slope, a hair toward the camera. The single-tile read is what shows as the tile grid on dense hair.
+
+## Lookups tried for the tile grid on dense hair (2026-12-24), none adopted
+Measured with `oit_dense_hair.gd -- --tilt=72` (tile-edge ratio, 1.0 is no grid) and with crossing cards against the exact depth-ordered blend (worst channel error of 255, seen from the front and from behind).
+
+| lookup | ratio | crossing 640x480 | crossing 1512x1680 |
+| --- | --- | --- | --- |
+| own tile (this branch) | 1.61 | 0.6, 0.5 | 0.6, 0.5 |
+| four tiles blended by position, each at the depth carried to its centre | 1.00 | 0.6, 9.5 | 0.6, 0.5 |
+| the same, each tile weighted by how little lies in the depths the surface sweeps on the way to it | 1.00 | 0.6, 9.5 | 0.6, 0.5 |
+| the deck's: hardware linear at the fragment's own depth, two slices toward the camera (with this branch's point splat) | 1.00 | 3.6, 9.5 | 4.6, 10.2 |
+
+Every blend removes the grid and every one breaks crossing cards somewhere, so the own-tile lookup stays. Why the blends miss from behind at 640x480 is not found: the weighting that should reject tiles across a crossing changed nothing there. Not tried: linear splatting with the deck's lookup, and a blend that places the crossing line from the depth gap in each tile. The attempts are on `engine/transport-speech-lasso-transparency-bilinear` and `engine/transport-speech-lasso-transparency-capsules-smooth-lookup`.
