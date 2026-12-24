@@ -558,6 +558,16 @@ Copyright: 1997-2007, University of Cambridge
  2009-2024, Zoltan Herczeg
 License: BSD-3-clause
 
+Files: thirdparty/picoquic/*
+Comment: picoquic
+Copyright: 2017, Private Octopus
+License: Expat
+
+Files: thirdparty/picotls/*
+Comment: picotls
+Copyright: 2016, DeNA Co., Ltd., Kazuho Oku
+License: Expat
+
 Files: thirdparty/re-spirv/*
 Comment: re-spirv
 Copyright: 2024, renderbag and contributors
@@ -667,6 +677,11 @@ Comment: Mesa Wayland protocols
 Copyright: 2008-2011, Kristian Høgsberg
  2010-2011, Intel Corporation
 License: X11
+
+Files: thirdparty/webtransportd/*
+Comment: webtransportd frame codec
+Copyright: 2026, K. S. Ernest (iFire) Lee
+License: BSD-2-clause
 
 Files: thirdparty/wslay/*
 Comment: Wslay

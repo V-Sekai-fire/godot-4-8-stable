@@ -1041,6 +1041,43 @@ Files extracted from upstream source:
 - `AUTHORS.md` and `LICENCE.md`
 
 
+## picoquic
+
+- Upstream: https://github.com/private-octopus/picoquic
+- Version: 1.1.54.0 (v2026.12.14.5d7bc5d, 2026)
+- License: MIT
+
+Files extracted from upstream source:
+
+- `picoquic/`, `picohttp/` and `picoquic_mbedtls/`
+- `LICENSE`
+
+Patches:
+
+- `0001-Fix-the-MinGW-and-llvm-mingw-build.patch`
+- `0002-Build-against-mbedtls-4.patch`
+- `0003-Load-a-TLS-private-key-from-a-buffer.patch`
+- `0004-Detect-Android-by-__ANDROID__-too.patch`
+
+
+## picotls
+
+- Upstream: https://github.com/h2o/picotls
+- Version: git (e446233b4100ebcdec60901c05bfb7f4cd369c5d, 2026-10-27), the commit picoquic 1.1.54.0 builds against
+- License: MIT
+
+Files extracted from upstream source:
+
+- `include/`
+- `lib/asn1.c`, `lib/hpke.c`, `lib/pembase64.c` and `lib/picotls.c`
+- `picotlsvs/picotls/wincompat.h`
+
+Patches:
+
+- `0001-Let-picotls.h-compile-as-C.patch`
+- `0002-Fix-the-MinGW-build.patch`
+
+
 ## recastnavigation
 
 - Upstream: https://github.com/recastnavigation/recastnavigation
@@ -1390,6 +1427,17 @@ Files extracted from upstream source:
 The following files are extracted from thirdparty sources:
 
 - `mesa/wayland-drm.xml`: https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.3.0/src/egl/wayland/wayland-drm/wayland-drm.xml
+
+
+## webtransportd
+
+- Upstream: none; the frame codec was written for this module by K. S. Ernest (iFire) Lee
+- Version: 2026
+- License: BSD-2-Clause
+
+Files:
+
+- `frame.c` and `frame.h`: the length-prefixed frame codec that carries reliable WebTransport messages
 
 
 ## wslay

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Godot <godot@localhost>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Detect Android by __ANDROID__ too
+
+---
+ picoquic/util.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/picoquic/util.c b/picoquic/util.c
+index 464f39f..0a08b2f 100644
+--- a/picoquic/util.c
++++ b/picoquic/util.c
+@@ -1210,11 +1210,11 @@ void picoquic_delete_thread(picoquic_thread_t * thread)
+     *thread = NULL;
+ #else
+     if (pthread_join(*thread, NULL) != 0) {
+-# ifdef ANDROID
++#if defined(ANDROID) || defined(__ANDROID__)
+         pthread_kill(*thread, SIGTERM);
+-# else
++#else
+         (void)pthread_cancel(*thread);
+-# endif
++#endif
+     }
+ #endif
+ }
